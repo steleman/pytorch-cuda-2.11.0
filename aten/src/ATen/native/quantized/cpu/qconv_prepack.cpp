@@ -539,8 +539,10 @@ at::Tensor _qconv_prepack_onednn(
     dilation = quant_utils::MakeArgForConv1d(dilation, 1);
     kSpatialDim += 1;
   }
-#ifdef ONEDNN_FP8_QCONV_SUPPORTED
+#if defined(ONEDNN_FP8_QCONV_SUPPORTED) && defined(_M_AMD64)
   if (is_fp8 && !cpuinfo_has_x86_amx_fp16()) {
+#elif defined(ONEDNN_FP8_QCONV_SUPPORTED) && !defined(_M_AMD64)
+  if (is_fp8 && !cpuinfo_has_x86_avx512fp16()) {
 #else
   if (is_fp8) {
 #endif

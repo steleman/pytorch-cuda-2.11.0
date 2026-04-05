@@ -1,4 +1,5 @@
 #include <torch/csrc/distributed/c10d/GlooDeviceFactory.hpp>
+#include <torch/csrc/distributed/c10d/Utils.hpp>
 
 #ifdef USE_C10D_GLOO
 
@@ -155,17 +156,17 @@ static std::shared_ptr<::gloo::transport::Device> makeIBVerbsDevice(
   TORCH_CHECK(!lazyInit, "transport does not support lazy init");
 
   ::gloo::transport::ibverbs::attr attr;
-  attr.name = getCvarString(
+  attr.name = c10d::getCvarString(
       {
           "TORCH_GLOO_IBV_NAME",
       },
       "");
-  attr.port = getCvarInt(
+  attr.port = c10d::getCvarInt(
       {
           "TORCH_GLOO_IBV_PORT",
       },
       1);
-  attr.index = getCvarInt(
+  attr.index = c10d::getCvarInt(
       {
           "TORCH_GLOO_IBV_INDEX",
       },

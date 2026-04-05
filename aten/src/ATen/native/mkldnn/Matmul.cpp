@@ -117,7 +117,11 @@ static bool use_mkldnn_bf32_matmul() {
 
 static bool use_mkldnn_tf32_matmul() {
 #if defined(__x86_64__) || defined(_M_X64)
+#if defined(_M_AMD64)
     return cpuinfo_has_x86_amx_fp16() && at::globalContext().float32Precision(at::Float32Backend::MKLDNN, at::Float32Op::MATMUL) == at::Float32Precision::TF32;
+#else
+    return cpuinfo_has_x86_avx512fp16() && at::globalContext().float32Precision(at::Float32Backend::MKLDNN, at::Float32Op::MATMUL) == at::Float32Precision::TF32;
+#endif
 #else
     return false;  // TF32 not supported on power system
 #endif

@@ -1,0 +1,11 @@
+prefix=/src/steleman/programming/libtorch/20260327/pytorch-2.11.0-python/torch
+exec_prefix=/src/steleman/programming/libtorch/20260327/pytorch-2.11.0-python/torch
+libdir=${exec_prefix}/lib64
+includedir=${prefix}/include
+
+Name: fmt
+Description: A modern formatting library
+Version: 12.1.0
+Libs: -L${libdir} -lfmt
+Cflags: -I${includedir}
+

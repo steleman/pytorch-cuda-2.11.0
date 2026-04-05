@@ -304,8 +304,10 @@ static inline at::Tensor pack_weight_to_onednn_tensor(
   bool is_fp8 = weigh_dtype == at::kFloat8_e4m3fn;
 #if defined(__powerpc__)
   if (is_fp8){
-#else
+#elif defined(__x86_64__) && defined(_M_AMD64)
   if(is_fp8 && !cpuinfo_has_x86_amx_fp16()) {
+#elif defined(__x86_64__)
+  if(is_fp8 && !cpuinfo_has_x86_avx512fp16()) {
 #endif
     // oneDNN's fp8 requires AMX support
     // If AMX is not available, fall back to reference implementation

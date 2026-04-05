@@ -29,14 +29,14 @@ include(${MODULE_PATH}/CppLibrary.cmake)
 # Define function to extract filelists from defs.bzl file
 function(get_filelist name outputvar)
   execute_process(
-    COMMAND "${Python_EXECUTABLE}" -c
+    COMMAND "${Python3_EXECUTABLE}" -c
             "exec(open('defs.bzl').read());print(';'.join(${name}))"
     WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
     OUTPUT_VARIABLE _tempvar
     RESULT_VARIABLE _resvar
     ERROR_VARIABLE _errvar)
   if(NOT "${_resvar}" EQUAL "0")
-    message(WARNING "Failed to execute Python (${Python_EXECUTABLE})\n"
+    message(WARNING "Failed to execute Python (${Python3_EXECUTABLE})\n"
       "Result: ${_resvar}\n"
       "Error: ${_errvar}\n")
   endif()
@@ -80,13 +80,18 @@ set(FBGEMM_LIBRARY_TYPE "default"
 option(FBGEMM_BUILD_TESTS "Build fbgemm unit tests" ON)
 option(FBGEMM_BUILD_BENCHMARKS "Build fbgemm benchmarks" ON)
 option(FBGEMM_BUILD_DOCS "Build fbgemm documentation" OFF)
+if (LINUX)
+  option(FBGEMM_BUILD_FBGEMM_GPU "Build fbgemm_gpu library" ON)
+else()
+ option(FBGEMM_BUILD_FBGEMM_GPU "Build fbgemm_gpu library" OFF)
+endif()
 option(FBGEMM_USE_IPO "Build fbgemm with interprocedural optimization" OFF)
 option(DISABLE_FBGEMM_AUTOVEC "Disable FBGEMM Autovec" OFF)
 
 set_property(CACHE FBGEMM_LIBRARY_TYPE PROPERTY STRINGS DEFAULT STATIC SHARED)
 string(TOUPPER "${FBGEMM_LIBRARY_TYPE}" FBGEMM_LIBRARY_TYPE)
 if(FBGEMM_LIBRARY_TYPE STREQUAL "DEFAULT")
-  if(BUILD_SHARED_LIB)
+  if (BUILD_SHARED_LIBS)
     set(FBGEMM_LIBRARY_TYPE "SHARED")
   else()
     set(FBGEMM_LIBRARY_TYPE "STATIC")

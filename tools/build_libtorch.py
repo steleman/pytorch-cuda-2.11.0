@@ -25,10 +25,10 @@ if __name__ == "__main__":
     options = parser.parse_args()
 
     build_pytorch(
-        version=None,
+        version='2.11.0+git70d99e9',
         cmake_python_library=None,
         build_python=False,
-        rerun_cmake=options.rerun_cmake,
+        rerun_cmake=False,
         cmake_only=options.cmake_only,
         cmake=CMake(),
     )

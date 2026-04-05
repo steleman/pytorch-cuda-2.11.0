@@ -440,7 +440,7 @@ class LazyIrSchema:
             return [
                 a
                 for a in args
-                if not a.is_lazy_value and (generator or not a.is_generator)
+                if not a.is_lazy_value and (generator or a.is_generator)
             ]
 
         return []

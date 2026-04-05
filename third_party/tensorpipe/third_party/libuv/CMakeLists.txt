@@ -17,14 +17,15 @@ include(CheckCCompilerFlag)
 include(GNUInstallDirs)
 include(CTest)
 
-set(CMAKE_C_VISIBILITY_PRESET hidden)
+set(CMAKE_C_VISIBILITY_PRESET default)
 set(CMAKE_C_STANDARD_REQUIRED ON)
 set(CMAKE_C_EXTENSIONS ON)
 set(CMAKE_C_STANDARD 11)
 
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
-option(LIBUV_BUILD_SHARED "Build shared lib" ON)
+option(LIBUV_BUILD_SHARED "Build libuv shared lib" ON)
+set(LIBUV_BUILD_SHARED ON CACHE BOOL "Build shared libuv" FORCE)
 
 cmake_dependent_option(LIBUV_BUILD_TESTS
   "Build the unit tests when BUILD_TESTING is enabled and we are the root project" ON
@@ -413,12 +414,12 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Haiku")
   list(APPEND uv_defines _BSD_SOURCE)
   list(APPEND uv_libraries bsd network)
   list(APPEND uv_sources
-	  src/unix/haiku.c
-	  src/unix/bsd-ifaddrs.c
-	  src/unix/no-fsevents.c
-	  src/unix/no-proctitle.c
-	  src/unix/posix-hrtime.c
-	  src/unix/posix-poll.c)
+    src/unix/haiku.c
+    src/unix/bsd-ifaddrs.c
+    src/unix/no-fsevents.c
+    src/unix/no-proctitle.c
+    src/unix/posix-hrtime.c
+    src/unix/posix-poll.c)
 endif()
 
 if(CMAKE_SYSTEM_NAME STREQUAL "QNX")
@@ -451,7 +452,10 @@ if(CYGWIN OR MSYS)
        src/unix/sysinfo-memory.c)
 endif()
 
-if(LIBUV_BUILD_SHARED)
+message(STATUS "tensorpipe/libuv: LIBUV_BUILD_SHARED: ${LIBUV_BUILD_SHARED}")
+message(STATUS "tensorpipe/libuv: BUILD_SHARED_LIBS: ${BUILD_SHARED_LIBS}")
+
+if (LIBUV_BUILD_SHARED)
   add_library(uv SHARED ${uv_sources})
   target_compile_definitions(uv
     INTERFACE
@@ -772,10 +776,10 @@ install(FILES ${PROJECT_BINARY_DIR}/libuv-static.pc
 install(TARGETS uv_a EXPORT libuvConfig
         ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR})
 install(EXPORT libuvConfig
-	DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/libuv
-	NAMESPACE libuv::)
+  DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/libuv
+  NAMESPACE libuv::)
 
-if(LIBUV_BUILD_SHARED)
+if (BUILD_SHARED_LIBS)
   # The version in the filename is mirroring the behaviour of autotools.
   set_target_properties(uv PROPERTIES
           VERSION ${UV_VERSION_MAJOR}.0.0

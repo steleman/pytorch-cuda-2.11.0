@@ -1,4 +1,4 @@
-cmake_minimum_required(VERSION 3.18)
+cmake_minimum_required(VERSION 3.20)
 project(libmimalloc C CXX)
 
 set(CMAKE_C_STANDARD 11)
@@ -67,7 +67,11 @@ set(mi_sources
     src/stats.c
     src/prim/prim.c)
 
-set(mi_cflags "")
+list (APPEND mi_cflags ${CMAKE_C_FLAGS})
+if (MI_USE_CXX)
+  list (APPEND mi_cflags ${CMAKE_CXX_FLAGS})
+endif()
+
 set(mi_cflags_static "")            # extra flags for a static library build
 set(mi_cflags_dynamic "")           # extra flags for a shared-object library build
 set(mi_libraries "")
@@ -163,12 +167,14 @@ if(CMAKE_C_COMPILER_ID MATCHES "AppleClang|Clang")
   if (MI_CLANG_CL)
     list(APPEND mi_cflags -W)
   else()
-    list(APPEND mi_cflags -Wall -Wextra -Wpedantic)
+    list(APPEND mi_cflags -Wall -Wextra)
   endif()
 endif()
+
 if(CMAKE_C_COMPILER_ID MATCHES "GNU")
     list(APPEND mi_cflags -Wall -Wextra)
 endif()
+
 if(CMAKE_C_COMPILER_ID MATCHES "Intel")
     list(APPEND mi_cflags -Wall)
 endif()
@@ -402,7 +408,7 @@ endif()
 
 # Compiler flags
 if(CMAKE_C_COMPILER_ID MATCHES "AppleClang|Clang|GNU" AND NOT MI_CLANG_CL)
-  list(APPEND mi_cflags -Wno-unknown-pragmas -fvisibility=hidden)
+  list(APPEND mi_cflags -Wno-unknown-pragmas)
   if(NOT MI_USE_CXX)
     list(APPEND mi_cflags -Wstrict-prototypes)
   endif()

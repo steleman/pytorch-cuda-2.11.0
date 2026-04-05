@@ -30,7 +30,11 @@ endmacro()
 # TODO Add CUDA to this list, in order to fix the TODO below
 
 # TODO: Default to ON if CUDA available.
-option(TP_USE_CUDA "Enable support for CUDA tensors" OFF)
+if (USE_CUDA)
+  option(TP_USE_CUDA "Enable support for CUDA tensors" ON)
+else()
+  option(TP_USE_CUDA "Enable support for CUDA tensors" OFF)
+endif()
 
 # Optional features
 option(TP_BUILD_BENCHMARK "Build benchmarks" OFF)
@@ -39,12 +43,19 @@ option(TP_BUILD_PYTHON "Build python bindings" OFF)
 option(TP_BUILD_TESTING "Build tests" OFF)
 
 # Whether to build a static or shared library
-if(BUILD_SHARED_LIBS)
-  set(TP_STATIC_OR_SHARED SHARED CACHE STRING "")
-else()
-  set(TP_STATIC_OR_SHARED STATIC CACHE STRING "")
+if (BUILD_SHARED_LIBS)
+  set(TP_STATIC_OR_SHARED SHARED CACHE STRING "tensorpipe-shared" FORCE)
+endif()
+
+if (NOT BUILD_SHARED_LIBS)
+  set(TP_STATIC_OR_SHARED STATIC CACHE STRING "tensorpipe-static" FORCE)
 endif()
 mark_as_advanced(TP_STATIC_OR_SHARED)
+
+message(STATUS "BUILD_SHARED_LIBS: ${BUILD_SHARED_LIBS}")
+message(STATUS "TP_STATIC_OR_SHARED: ${TP_STATIC_OR_SHARED}")
+message(STATUS "TP_BUILD_MISC: ${TP_BUILD_MISC}")
+message(STATUS "TP_BUILD_PYTHON: ${TP_BUILD_PYTHON}")
 
 # Force to build libuv from the included submodule
 option(TP_BUILD_LIBUV "Build libuv from source" OFF)

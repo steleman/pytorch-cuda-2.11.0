@@ -480,10 +480,15 @@ class GenLazyNativeFuncDefinition:
     def get_device(self, func: NativeFunction, schema: LazyIrSchema) -> str:
         value_args = schema.filtered_args(values=True, scalars=False)
         scalar_args = schema.filtered_args(values=False, scalars=True)
-        value_types_names = [f"{a.name}" for a in value_args if not a.is_wrapped_scalar]
+        value_types_names = [f"{a.name}" for a in value_args if not a.is_wrapped_scalar and len(a.name) > 0]
         optional_device = OptionalCType(BaseCType(deviceT))
+        function_names = ['assert_msg', 'min', 'max']
+        name_is_optional = False
+        for a in scalar_args:
+            if (a.name in function_names):
+                name_is_optional = True
         optional_devices = [
-            a.name for a in scalar_args if a.lazy_type == optional_device
+            a.name for a in scalar_args if (a.lazy_type == optional_device or name_is_optional)
         ]
         if len(value_types_names) == 0 and len(optional_devices) == 0:
             raise AssertionError("Expected at least one Value or Device type")
@@ -597,6 +602,30 @@ std::vector<torch::lazy::Shape> shapes{torch::lazy::Shape(out_meta.scalar_type()
         returns_length = len(schema.returns)
         value_args = schema.filtered_args(values=True, scalars=False)
         value_types_names = [f"{a.name}" for a in value_args if not a.is_wrapped_scalar]
+        functions_with_return = ['arange', 'empty', 'empty_strided',
+				                         'empty.memory_format', 'eye',
+				                         'full', 'hann_window', 'linspace', 'ones'
+																 'rand', 'randint', 'randn', 'scalar_tensor',
+																 'tril_indices', 'triu_indices', 'zeros']
+
+        functions_no_return = ['_assert_scalar', '_assert_tensor_metadata',
+				                       'sym_constrain_range', 'sym_constrain_range_for_size']
+
+        function_name = func.func.name
+        function_has_return = True
+
+        if function_name in functions_no_return:
+            function_has_return = False
+
+        if function_name in functions_with_return:
+            function_has_return = True
+
+        if function_has_return and (len(value_types_names) == 0 and returns_length == 0) or (len(value_types_names) > 0 and returns_length == 0):
+            function_has_return = False
+
+        if not function_has_return:
+            return ""
+
         first_tensor_name = value_types_names[0] if len(value_types_names) > 0 else None
         bridge_str = f"""auto result = {self.create_aten_from_ltc_tensor}(
                 {self.create_lazy_tensor(first_tensor_name)}(std::move(node), *common_device));"""

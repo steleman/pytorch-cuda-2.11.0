@@ -161,8 +161,11 @@ static bool mkldnn_conv_enabled_fpmath_mode_bf16(){
 
 static bool mkldnn_conv_enabled_fpmath_mode_tf32(){
 #if defined(__x86_64__) || defined(_M_X64)
-    return at::globalContext().float32Precision(at::Float32Backend::MKLDNN, at::Float32Op::CONV) == at::Float32Precision::TF32 &&
-        cpuinfo_has_x86_amx_fp16();
+#if defined(_M_AMD64)
+    return at::globalContext().float32Precision(at::Float32Backend::MKLDNN, at::Float32Op::CONV) == at::Float32Precision::TF32 && cpuinfo_has_x86_amx_fp16();
+#else
+    return at::globalContext().float32Precision(at::Float32Backend::MKLDNN, at::Float32Op::CONV) == at::Float32Precision::TF32 && cpuinfo_has_x86_avx512fp16();
+#endif
 #else
     return false;   //TF32 not supported on power system
 #endif

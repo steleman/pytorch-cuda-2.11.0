@@ -49,23 +49,39 @@ find_library(NCCL_LIBRARIES
 include(FindPackageHandleStandardArgs)
 find_package_handle_standard_args(NCCL DEFAULT_MSG NCCL_INCLUDE_DIRS NCCL_LIBRARIES)
 
-if(NCCL_FOUND)  # obtaining NCCL version and some sanity checks
+if (NCCL_FOUND)  # obtaining NCCL version and some sanity checks
+  message(STATUS "NCCL_INCLUDE_DIRS: ${NCCL_INCLUDE_DIRS}")
+  message(STATUS "NCCL_INCLUDE_DIR: ${NCCL_INCLUDE_DIR}")
+  message(STATUS "NCCL_LIBRARY: ${NCCL_LIBRARY}")
+  message(STATUS "NCCL_LIBRARIES: ${NCCL_LIBRARIES}")
+
   set (NCCL_HEADER_FILE "${NCCL_INCLUDE_DIRS}/nccl.h")
   message (STATUS "Determining NCCL version from ${NCCL_HEADER_FILE}...")
   set (OLD_CMAKE_REQUIRED_INCLUDES ${CMAKE_REQUIRED_INCLUDES})
   list (APPEND CMAKE_REQUIRED_INCLUDES ${NCCL_INCLUDE_DIRS})
-  include(CheckCXXSymbolExists)
-  check_cxx_symbol_exists(NCCL_VERSION_CODE nccl.h NCCL_VERSION_DEFINED)
+
+  file(STRINGS ${NCCL_HEADER_FILE} NCCL_VERSION_STRING REGEX "NCCL_VERSION_CODE")
+  file(STRINGS ${NCCL_HEADER_FILE} _NCCL_MAJOR REGEX "NCCL_MAJOR")
+  file(STRINGS ${NCCL_HEADER_FILE} _NCCL_MINOR REGEX "NCCL_MINOR")
+  file(STRINGS ${NCCL_HEADER_FILE} _NCCL_PATCH REGEX "NCCL_PATCH")
+
+  string(REGEX MATCH "[0-9]+" NCCL_VERSION_CODE ${NCCL_VERSION_STRING})
+  string(REGEX MATCH "[0-9]+" NCCL_MAJOR ${_NCCL_MAJOR})
+  string(REGEX MATCH "[0-9]+" NCCL_MINOR ${_NCCL_MINOR})
+  string(REGEX MATCH "[0-9]+" NCCL_PATCH ${_NCCL_PATCH})
+  set(NCCL_VERSION "${NCCL_MAJOR}.${NCCL_MINOR}.${NCCL_PATCH}")
+  message(STATUS "Found NCCL (include: ${NCCL_INCLUDE_DIRS}, library: ${NCCL_LIBRARIES}, version: ${NCCL_VERSION} version_code: ${NCCL_VERSION_CODE})")
+  mark_as_advanced(NCCL_ROOT_DIR NCCL_INCLUDE_DIRS NCCL_LIBRARIES NCCL_VERSION)
 
   # this condition check only works for non static NCCL linking
-  if (NCCL_VERSION_DEFINED AND NOT USE_STATIC_NCCL)
+  if (NCCL_VERSION AND NOT USE_STATIC_NCCL)
     set(file "${PROJECT_BINARY_DIR}/detect_nccl_version.cc")
     file(WRITE ${file} "
       #include <iostream>
       #include <nccl.h>
       int main()
       {
-        std::cout << NCCL_MAJOR << '.' << NCCL_MINOR << '.' << NCCL_PATCH << std::endl;
+        std::cerr << NCCL_MAJOR << '.' << NCCL_MINOR << '.' << NCCL_PATCH << std::endl;
         int x;
         ncclGetVersion(&x);
         return x == NCCL_VERSION_CODE;
@@ -73,13 +89,13 @@ if(NCCL_FOUND)  # obtaining NCCL version and some sanity checks
 ")
     try_run(NCCL_VERSION_MATCHED compile_result ${PROJECT_BINARY_DIR} ${file}
           RUN_OUTPUT_VARIABLE NCCL_VERSION_FROM_HEADER
-          CMAKE_FLAGS  "-DINCLUDE_DIRECTORIES=${NCCL_INCLUDE_DIRS}"
+          CMAKE_FLAGS  "-DINCLUDE_DIRECTORIES=${CUDA_TOOLKIT_ROOT_DIR}/include;${NCCL_INCLUDE_DIRS}"
           LINK_LIBRARIES ${NCCL_LIBRARIES})
     if (NOT NCCL_VERSION_MATCHED)
       message(FATAL_ERROR "Found NCCL header version and library version do not match! \
 (include: ${NCCL_INCLUDE_DIRS}, library: ${NCCL_LIBRARIES}) Please set NCCL_INCLUDE_DIR and NCCL_LIB_DIR manually.")
     endif()
-    message(STATUS "NCCL version: ${NCCL_VERSION_FROM_HEADER}")
+    message(STATUS "NCCL version: ${NCCL_VERSION}")
   endif ()
 
   set (CMAKE_REQUIRED_INCLUDES ${OLD_CMAKE_REQUIRED_INCLUDES})

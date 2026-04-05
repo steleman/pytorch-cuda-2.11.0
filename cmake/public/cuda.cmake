@@ -137,15 +137,21 @@ endif()
 # ---[ CUDA libraries wrapper
 
 # find lbnvrtc.so
+message(STATUS "CUDA_NVRTC_LIB: ${CUDA_NVRTC_LIB}")
+message(STATUS "CUDA_nvrtc_LIBRARY: ${CUDA_nvrtc_LIBRARY}")
+
+if (NOT CUDA_NVRTC_LIB)
 set(CUDA_NVRTC_LIB "${CUDA_nvrtc_LIBRARY}" CACHE FILEPATH "")
+endif()
+
 if(CUDA_NVRTC_LIB AND NOT CUDA_NVRTC_SHORTHASH)
-  find_package(Python COMPONENTS Interpreter)
+  find_package(Python3 COMPONENTS Interpreter)
   execute_process(
-    COMMAND "${Python_EXECUTABLE}" -c
+    COMMAND "${Python3_EXECUTABLE}" -c
     "import hashlib;hash=hashlib.sha256();hash.update(open('${CUDA_NVRTC_LIB}','rb').read());print(hash.hexdigest()[:8])"
-    RESULT_VARIABLE _retval
+    RESULT_VARIABLE NVRTC_HASH_RETVAL
     OUTPUT_VARIABLE CUDA_NVRTC_SHORTHASH)
-  if(NOT _retval EQUAL 0)
+  if(NOT NVRTC_HASH_RETVAL EQUAL 0)
     message(WARNING "Failed to compute shorthash for libnvrtc.so")
     set(CUDA_NVRTC_SHORTHASH "XXXXXXXX")
   else()
@@ -327,11 +333,10 @@ endif()
 
 # setting nvcc arch flags
 torch_cuda_get_nvcc_gencode_flag(NVCC_FLAGS_EXTRA)
+
 # CMake 3.18 adds integrated support for architecture selection, but we can't rely on it
-if(DEFINED CMAKE_CUDA_ARCHITECTURES)
-  message(WARNING
-          "pytorch is not compatible with `CMAKE_CUDA_ARCHITECTURES` and will ignore its value. "
-          "Please configure `TORCH_CUDA_ARCH_LIST` instead.")
+message(STATUS "CMAKE_CUDA_ARCHITECTURES: ${CMAKE_CUDA_ARCHITECTURES}")
+if (NOT CMAKE_CUDA_ARCHITECTURES)
   set(CMAKE_CUDA_ARCHITECTURES OFF)
 endif()
 
@@ -350,9 +355,7 @@ endforeach()
 string(REPLACE ";" "," SUPPRESS_WARNING_FLAGS "${SUPPRESS_WARNING_FLAGS}")
 list(APPEND CUDA_NVCC_FLAGS -Xcudafe ${SUPPRESS_WARNING_FLAGS})
 
-set(CUDA_PROPAGATE_HOST_FLAGS_BLOCKLIST "-Werror")
 if(MSVC)
-  list(APPEND CUDA_NVCC_FLAGS "--Werror" "cross-execution-space-call")
   list(APPEND CUDA_NVCC_FLAGS "--no-host-device-move-forward")
 endif()
 
@@ -381,6 +384,27 @@ list(APPEND CUDA_NVCC_FLAGS "--expt-relaxed-constexpr")
 
 # Set expt-extended-lambda to support lambda on device
 list(APPEND CUDA_NVCC_FLAGS "--expt-extended-lambda")
+
+string(APPEND CMAKE_CUDA_FLAGS " -DCUTLASS_ENABLE_TENSOR_CORE_MMA=1")
+string(APPEND CMAKE_CUDA_FLAGS_DEBUG " -DCUTLASS_ENABLE_TENSOR_CORE_MMA=1")
+string(APPEND CMAKE_CUDA_FLAGS_MINSIZEREL " -DCUTLASS_ENABLE_TENSOR_CORE_MMA=1")
+string(APPEND CMAKE_CUDA_FLAGS_RELEASE " -DCUTLASS_ENABLE_TENSOR_CORE_MMA=1")
+string(APPEND CMAKE_CUDA_FLAGS_RELWITHDEBINFO " -DCUTLASS_ENABLE_TENSOR_CORE_MMA=1")
+
+string(APPEND CMAKE_CUDA_FLAGS " -DCUTLASS_ENABLE_SM90_EXTENDED_MMA_SHAPES=1")
+string(APPEND CMAKE_CUDA_FLAGS_DEBUG " -DCUTLASS_ENABLE_SM90_EXTENDED_MMA_SHAPES=1")
+string(APPEND CMAKE_CUDA_FLAGS_MINSIZEREL " -DCUTLASS_ENABLE_SM90_EXTENDED_MMA_SHAPES=1")
+string(APPEND CMAKE_CUDA_FLAGS_RELEASE " -DCUTLASS_ENABLE_SM90_EXTENDED_MMA_SHAPES=1")
+string(APPEND CMAKE_CUDA_FLAGS_RELWITHDEBINFO " -DCUTLASS_ENABLE_SM90_EXTENDED_MMA_SHAPES=1")
+
+
+string(APPEND CMAKE_CUDA_FLAGS " -DCUTE_SM90_EXTENDED_MMA_SHAPES_ENABLED")
+string(APPEND CMAKE_CUDA_FLAGS_DEBUG " -DCUTE_SM90_EXTENDED_MMA_SHAPES_ENABLED")
+string(APPEND CMAKE_CUDA_FLAGS_MINSIZEREL " -DCUTE_SM90_EXTENDED_MMA_SHAPES_ENABLED")
+string(APPEND CMAKE_CUDA_FLAGS_RELEASE " -DCUTE_SM90_EXTENDED_MMA_SHAPES_ENABLED")
+string(APPEND CMAKE_CUDA_FLAGS_RELWITHDEBINFO " -DCUTE_SM90_EXTENDED_MMA_SHAPES_ENABLED")
+
+set(CMAKE_CUDA_HOST_COMPILER "${CMAKE_CXX_COMPILER}")
 
 foreach(FLAG ${CUDA_NVCC_FLAGS})
   string(FIND "${FLAG}" " " flag_space_position)

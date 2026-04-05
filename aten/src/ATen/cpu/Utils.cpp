@@ -103,19 +103,37 @@ std::unordered_map<std::string, c10::IValue> get_cpu_capabilities() {
   capabilities["avx512_4fmaps"] = cpuinfo_has_x86_avx512_4fmaps();
 
   // AVX10 family
+#if defined(_M_AMD64)
   capabilities["avx10_1"] = cpuinfo_has_x86_avx10_1();
   capabilities["avx10_2"] = cpuinfo_has_x86_avx10_2();
+#else
+  capabilities["avx10_1"] = false;
+  capabilities["avx10_2"] = false;
+#endif
 
   // AVX-VNNI-INT variants
+#if defined(_M_AMD64)
   capabilities["avx_vnni_int8"] = cpuinfo_has_x86_avx_vnni_int8();
   capabilities["avx_vnni_int16"] = cpuinfo_has_x86_avx_vnni_int16();
   capabilities["avx_ne_convert"] = cpuinfo_has_x86_avx_ne_convert();
+#else
+  capabilities["avx_vnni_int8"] = false;
+  capabilities["avx_vnni_int16"] = false;
+  capabilities["avx_ne_convert"] = false;
+#endif
 
   // AMX (Advanced Matrix Extensions)
+#if defined(_M_AMD64)
   capabilities["amx_bf16"] = cpuinfo_has_x86_amx_bf16();
   capabilities["amx_tile"] = cpuinfo_has_x86_amx_tile();
   capabilities["amx_int8"] = cpuinfo_has_x86_amx_int8();
   capabilities["amx_fp16"] = cpuinfo_has_x86_amx_fp16();
+#else
+  capabilities["amx_bf16"] = false;
+  capabilities["amx_tile"] = false;
+  capabilities["amx_int8"] = false;
+  capabilities["amx_fp16"] = false;
+#endif
 
   // FMA
   capabilities["fma3"] = cpuinfo_has_x86_fma3();
@@ -179,7 +197,11 @@ bool is_avx512_vnni_supported() {
 
 static bool is_amx_tile_supported() {
 #if !defined(__s390x__) && !defined(__powerpc__)
+#if defined(_M_AMD64)
   return cpuinfo_initialize() && cpuinfo_has_x86_amx_tile();
+#else
+  return false;
+#endif
 #else
   return false;
 #endif

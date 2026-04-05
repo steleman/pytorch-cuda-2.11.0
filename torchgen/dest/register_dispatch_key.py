@@ -331,12 +331,22 @@ class RegisterDispatchKey:
 
         func_res = f"{name}_tmp"
         return_names = cpp.return_names(f)
-        if len(return_names) > 1:
+        function_tuple_names = ['wrapper_Lazy_out_rrelu_with_noise_out',
+                                'wrapper_Lazy__rrelu_with_noise_']
+        function_tuple = False
+
+        if name in function_tuple_names:
+             function_tuple = True
+
+        if len(return_names) > 1 or function_tuple:
             updates = "\n  ".join(
                 f"{copy_op}(std::get<{i}>({func_res}), {ret_name});"
                 for i, ret_name in enumerate(return_names)
             )
-            returns = f"{sig.returns_type().cpp_type()}({', '.join(return_names)})"
+            if function_tuple:
+                returns = return_names[0]
+            else:
+                returns = f"{sig.returns_type().cpp_type()}({', '.join(return_names)})"
         elif len(return_names) == 1:
             ret_name = return_names[0]
             updates = f"{copy_op}({func_res}, {ret_name});"

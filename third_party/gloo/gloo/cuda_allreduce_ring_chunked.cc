@@ -6,8 +6,9 @@
  * LICENSE file in the root directory of this source tree.
  */
 
+#include "c10/util/Half.h"
+#include "c10/util/BFloat16.h"
 #include "gloo/cuda_allreduce_ring_chunked.h"
-
 #include "gloo/cuda_collectives_device.h"
 #include "gloo/cuda_collectives_host.h"
 #include "gloo/cuda_private.h"
@@ -364,10 +365,7 @@ INSTANTIATE_TEMPLATE(uint64_t);
 INSTANTIATE_TEMPLATE(float);
 INSTANTIATE_TEMPLATE(double);
 INSTANTIATE_TEMPLATE(float16);
-
-#if GLOO_USE_TORCH_DTYPES
 INSTANTIATE_TEMPLATE(c10::BFloat16);
 INSTANTIATE_TEMPLATE(c10::Half);
-#endif
 
 } // namespace gloo

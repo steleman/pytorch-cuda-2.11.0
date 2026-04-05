@@ -8,7 +8,7 @@ endif()
 
 # Debug messages - if you want to get a list of source files and examine
 # target information, enable the following by -DPRINT_CMAKE_DEBUG_INFO=ON.
-set(PRINT_CMAKE_DEBUG_INFO FALSE CACHE BOOL "print cmake debug information")
+set(PRINT_CMAKE_DEBUG_INFO TRUE CACHE BOOL "print cmake debug information")
 if(PRINT_CMAKE_DEBUG_INFO)
   include(../cmake/DebugHelper.cmake)
 endif()
@@ -564,6 +564,10 @@ endif()
 #   append_filelist("libtorch_nativert_cuda_sources" Caffe2_HIP_SRCS)
 # endif()
 
+if (LINUX AND USE_CUDA)
+  add_compile_options("-I${CUDA_TOOLKIT_TARGET_INCLUDE}")
+endif()
+
 if(USE_CUDA)
   list(APPEND Caffe2_GPU_CU_SRCS ${Caffe2_GPU_HIP_JIT_FUSERS_SRCS})
   add_library(caffe2_nvrtc SHARED ${ATen_NVRTC_STUB_SRCS})
@@ -811,6 +815,7 @@ endif()
 
 if(NOT BUILD_LIBTORCHLESS)
 add_library(torch_cpu ${Caffe2_CPU_SRCS})
+
 if(HAVE_SOVERSION)
   set_target_properties(torch_cpu PROPERTIES
       VERSION ${TORCH_VERSION} SOVERSION ${TORCH_SOVERSION})
@@ -824,6 +829,7 @@ if("${CMAKE_CXX_COMPILER_ID}" MATCHES "Clang" AND NOT USE_IOS AND NOT USE_COREML
     target_compile_options_if_supported(torch_cuda "-Wmissing-prototypes")
     target_compile_options_if_supported(torch_cuda "-Werror=missing-prototypes")
   endif()
+
   get_target_property(TORCH_CPU_SOURCES torch_cpu SOURCES)
   foreach(generated_file IN LISTS GENERATED_CXX_TORCH)
     set_source_files_properties(${generated_file} PROPERTIES COMPILE_OPTIONS "-Wno-missing-prototypes;-Wno-error=missing-prototypes")
@@ -841,6 +847,7 @@ if("${CMAKE_CXX_COMPILER_ID}" MATCHES "Clang" AND NOT USE_IOS AND NOT USE_COREML
     endif()
   endforeach()
 endif()
+
 if(USE_MPS)
   if(CAN_COMPILE_METAL)
     add_dependencies(torch_cpu metallibs)
@@ -876,6 +883,11 @@ set_property(SOURCE ${ATen_ATTENTION_KERNEL_SRCS} APPEND
 
 if(USE_MPS OR USE_PYTORCH_METAL)
   enable_language(OBJC OBJCXX)
+  set(CMAKE_OBJC_COMPILER ${CMAKE_C_COMPILER})
+  set(CMAKE_OBJCXX_COMPILER ${CMAKE_CXX_COMPILER})
+  set(CMAKE_OBJC_FLAGS "${CMAKE_C_FLAGS} -fuse-ld=lld")
+  set(CMAKE_OBJCXX_FLAGS "${CMAKE_CXX_FLAGS} -fuse-ld=lld")
+  set(CMAKE_LINKER_TYPE LLD)
 endif()
 
 if(USE_PRECOMPILED_HEADERS)
@@ -912,6 +924,11 @@ if(USE_LLVM AND LLVM_FOUND)
     scalaropts transformutils ${LLVM_TARGETS_TO_BUILD} orcjit)
   target_link_libraries(torch_cpu PRIVATE ${LLVM_LINK_LIBS})
 endif(USE_LLVM AND LLVM_FOUND)
+
+if (USE_CUDA)
+  target_link_libraries(torch_cpu PUBLIC ${CMAKE_BINARY_DIR}/lib/libgloo.so)
+  target_link_libraries(torch_cpu PUBLIC ${CMAKE_BINARY_DIR}/lib/libgloo_cuda.so)
+endif()
 
 # This is required for older versions of CMake, which don't allow
 # specifying add_library() without a list of source files
@@ -1001,6 +1018,8 @@ elseif(USE_CUDA)
   # Compile with NVSHMEM
   # Default value of `USE_NVSHMEM` is set in CMakeLists.txt under root, to ON.
   if(USE_NVSHMEM)
+    find_package(NVSHMEM REQUIRED)
+
     message(STATUS "NVSHMEM_HOME set to:  '$ENV{NVSHMEM_HOME}'")
     message(STATUS "NVSHMEM wheel installed at:  '${NVSHMEM_PY_DIR}'")
     # Search order:
@@ -1010,29 +1029,31 @@ elseif(USE_CUDA)
     # location, e.g.
     # `/path/to/conda/lib/python3.10/site-packages/nvidia/nvshmem`,
     # 3. Let CMake find it in the default system paths, e.g. /usr/local.
-    find_library(NVSHMEM_HOST_LIB
+    if (NOT NVSHMEM_FOUND)
       # In pip install case, the lib suffix is `.so.3` instead of `.so`
-      NAMES nvshmem_host libnvshmem_host.so.3 NAMES_PER_DIR
-      HINTS $ENV{NVSHMEM_HOME} ${NVSHMEM_PY_DIR}
-      PATH_SUFFIXES lib lib64 cuda/lib cuda/lib64 lib/x64
-      DOC "The location of NVSHMEM host library.")
-    find_library(NVSHMEM_DEVICE_LIB
+      find_library(NVSHMEM_HOST_LIB
+                   NAMES nvshmem_host libnvshmem_host.so.3 NAMES_PER_DIR
+                   HINTS $ENV{NVSHMEM_HOME} ${NVSHMEM_PY_DIR} /usr/lib64/nvshmem/12
+                   PATH_SUFFIXES /usr/lib64/nvshmem/12 lib lib64 cuda/lib cuda/lib64 lib/x64
+                   DOC "The location of NVSHMEM host library.")
       # Device lib is a `.a` file
-      NAMES nvshmem_device
-      HINTS $ENV{NVSHMEM_HOME} ${NVSHMEM_PY_DIR}
-      PATH_SUFFIXES lib lib64 cuda/lib cuda/lib64 lib/x64
-      DOC "The location of NVSHMEM device library.")
-    find_path(NVSHMEM_INCLUDE_DIR
-      NAMES nvshmem.h
-      HINTS $ENV{NVSHMEM_HOME}/include ${NVSHMEM_PY_DIR}/include
-      DOC "The location of NVSHMEM headers.")
-    message(STATUS "NVSHMEM_HOST_LIB:  '${NVSHMEM_HOST_LIB}'")
-    message(STATUS "NVSHMEM_DEVICE_LIB:  '${NVSHMEM_DEVICE_LIB}'")
-    message(STATUS "NVSHMEM_INCLUDE_DIR:  '${NVSHMEM_INCLUDE_DIR}'")
+      find_library(NVSHMEM_DEVICE_LIB
+                   NAMES nvshmem_device
+                   HINTS $ENV{NVSHMEM_HOME} ${NVSHMEM_PY_DIR} /usr/lib64/nvshmem/12
+                   PATH_SUFFIXES /usr/lib64/nvshmem/12 lib lib64 cuda/lib cuda/lib64 lib/x64
+                   DOC "The location of NVSHMEM device library.")
+      find_path(NVSHMEM_INCLUDE_DIR
+                NAMES nvshmem.h
+                HINTS $ENV{NVSHMEM_HOME}/include /usr/include/nvshmem_12 ${NVSHMEM_PY_DIR}/include
+                DOC "The location of NVSHMEM headers.")
+      message(STATUS "NVSHMEM_HOST_LIB:  ${NVSHMEM_HOST_LIB}")
+      message(STATUS "NVSHMEM_DEVICE_LIB:  ${NVSHMEM_DEVICE_LIB}")
+      message(STATUS "NVSHMEM_INCLUDE_DIR:  ${NVSHMEM_INCLUDE_DIR}")
+    endif()
   endif()
 
   # If NVSHMEM_LIBRARY is found, we build torch_cuda with NVSHMEM support.
-  if(NVSHMEM_HOST_LIB AND NVSHMEM_DEVICE_LIB AND NVSHMEM_INCLUDE_DIR)
+  if(NVSHMEM_FOUND AND NVSHMEM_HOST_LIB AND NVSHMEM_DEVICE_LIB AND NVSHMEM_INCLUDE_DIR)
     message(STATUS "NVSHMEM found, building with NVSHMEM support")
     include_directories(${NVSHMEM_INCLUDE_DIR})
 
@@ -1552,11 +1573,37 @@ endif()
 
 target_link_libraries(torch_cpu PUBLIC c10)
 target_link_libraries(torch_cpu PUBLIC ${Caffe2_PUBLIC_DEPENDENCY_LIBS})
+
+if (APPLE AND ${CMAKE_SYSTEM_NAME} STREQUAL "Darwin")
+  find_package(OpenBLAS)
+  if (NOT BLAS_FOUND)
+    message(FATAL_ERROR "Couldn't find OpenBLAS.")
+  endif()
+
+  message(STATUS "caffe2: OpenBLAS Includes: ${OpenBLAS_INCLUDE_DIR}")
+  message(STATUS "caffe2: OpenBLAS Library: ${OpenBLAS_LIB}")
+  target_link_libraries(torch_cpu PUBLIC ${OpenBLAS_LIB})
+endif()
+
+if (Linux)
+  find_package(OpenBLAS)
+  if (NOT BLAS_FOUND)
+    message(FATAL_ERROR "Couldn't find OpenBLAS.")
+  endif()
+
+  message(STATUS "caffe2: OpenBLAS Includes: ${OpenBLAS_INCLUDE_DIR}")
+  message(STATUS "caffe2: OpenBLAS Library: ${OpenBLAS_LIB}")
+  target_link_libraries(torch_cpu PUBLIC ${OpenBLAS_LIB})
+endif()
+
+target_link_libraries(torch_cpu PRIVATE uv)
 target_link_libraries(torch_cpu PRIVATE ${Caffe2_DEPENDENCY_LIBS})
 target_link_libraries(torch_cpu PRIVATE ${Caffe2_DEPENDENCY_WHOLE_LINK_LIBS})
+
 if(USE_MPI)
   target_link_libraries(torch_cpu PRIVATE MPI::MPI_CXX)
 endif()
+
 target_include_directories(torch_cpu INTERFACE $<INSTALL_INTERFACE:include>)
 target_include_directories(torch_cpu PRIVATE ${Caffe2_CPU_INCLUDE})
 target_include_directories(torch_cpu SYSTEM PRIVATE "${Caffe2_DEPENDENCY_INCLUDE}")
@@ -1612,8 +1659,10 @@ install(TARGETS torch torch_library EXPORT Caffe2Targets DESTINATION "${TORCH_IN
 
 target_link_libraries(torch PUBLIC torch_cpu_library)
 
-if(USE_CUDA)
+if (USE_CUDA)
   target_link_libraries(torch PUBLIC torch_cuda_library)
+  target_link_libraries(torch_cpu PUBLIC ${CMAKE_BINARY_DIR}/lib/libgloo.so)
+  target_link_libraries(torch_cpu PUBLIC ${CMAKE_BINARY_DIR}/lib/libgloo_cuda.so)
 elseif(USE_ROCM)
   target_link_libraries(torch PUBLIC torch_hip_library)
 endif()

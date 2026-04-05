@@ -1129,8 +1129,10 @@ static at::Tensor linear_int8_with_onednn_weight(
   }
 #if defined(__powerpc__)
   if (is_fp8) {
-#else
+#elif defined(__x86_64__) && defined(_M_AMD64)
   if(is_fp8 && !cpuinfo_has_x86_amx_fp16()) {
+#elif defined(__x86_64__)
+  if(is_fp8 && !cpuinfo_has_x86_avx512fp16()) {
 #endif
     // Fall back to ref impl on old platforms because not supported
     // Transpose weight to align with behavior in oneDNN

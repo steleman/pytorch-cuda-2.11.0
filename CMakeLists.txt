@@ -26,6 +26,7 @@ endif()
 
 # ---[ Project and semantic versioning.
 project(Torch CXX C)
+include(CheckIncludeFileCXX)
 
 if(${CMAKE_SYSTEM_NAME} STREQUAL "Linux")
   set(LINUX TRUE)
@@ -33,24 +34,56 @@ else()
   set(LINUX FALSE)
 endif()
 
-set(CMAKE_INSTALL_MESSAGE NEVER)
+set(CMAKE_REQUIRED_QUIET OFF)
+
+include(FindPackageHandleStandardArgs)
+
+set(CMAKE_C_STANDARD 11)
+set(CMAKE_C_EXTENSIONS ON)
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_EXTENSIONS ON)
+set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
+set(CMAKE_VERBOSE_MAKEFILE ON)
+
+add_compile_options(
+"$<$<COMPILE_LANGUAGE:C>:-Wall;-Wextra;-std=gnu11;-fPIC;-ftree-vectorize>"
+)
+add_compile_options(
+"$<$<COMPILE_LANGUAGE:CXX>:-Wall;-Wextra;-std=gnu++17;-fPIC;-ftree-vectorize>"
+)
+
+add_definitions("-DNDEBUG")
+add_definitions("-D_GNU_SOURCE")
+
+if (LINUX)
+  add_definitions("-D_GNU_SOURCE -D_XOPEN_SOURCE=700")
+  add_definitions("-DCUTLASS_ENABLE_TENSOR_CORE_MMA=1")
+  add_definitions("-DCUTLASS_ENABLE_SM90_EXTENDED_MMA_SHAPES=1")
+  add_definitions("-DCUTE_SM90_EXTENDED_MMA_SHAPES_ENABLED")
+elseif (APPLE)
+  add_definitions("-D_DARWIN_C_SOURCE")
+endif()
+
+message(STATUS "Compiling PyTorch on ${CMAKE_HOST_SYSTEM_PROCESSOR}")
+
+if (LINUX AND ${CMAKE_HOST_SYSTEM_PROCESSOR} STREQUAL "x86_64")
+  if ((${CMAKE_CXX_COMPILER_ID} STREQUAL "GNU") OR
+      (${CMAKE_CXX_COMPILER_ID} MATCHES "Clang"))
+    add_compile_options("-msse2")
+  endif()
+endif()
 
 # check and set CMAKE_CXX_STANDARD
 string(FIND "${CMAKE_CXX_FLAGS}" "-std=c++" env_cxx_standard)
 if(env_cxx_standard GREATER -1)
-  message(
-    WARNING
+  message(WARNING
       "C++ standard version definition detected in environment variable."
-      "PyTorch requires -std=c++17. Please remove -std=c++ settings in your environment."
-  )
+      "PyTorch requires -std=c++17. Please remove -std=c++ settings in your environment.")
 endif()
-set(CMAKE_CXX_STANDARD
-    17
-    CACHE STRING
+
+  set(CMAKE_CXX_STANDARD 17 CACHE STRING
           "The C++ standard whose features are requested to build this target.")
-set(CMAKE_C_STANDARD
-    17
-    CACHE STRING
+  set(CMAKE_C_STANDARD 17 CACHE STRING
           "The C standard whose features are requested to build this target.")
 
 # ---[ Utils
@@ -58,8 +91,7 @@ include(cmake/public/utils.cmake)
 
 # --- [ Check that minimal gcc version is 9.3+
 if(CMAKE_COMPILER_IS_GNUCXX AND CMAKE_CXX_COMPILER_VERSION VERSION_LESS 9.3)
-  message(
-    FATAL_ERROR
+  message(FATAL_ERROR
       "GCC-9.3 or newer is required to compile PyTorch, but found ${CMAKE_CXX_COMPILER_VERSION}"
   )
 endif()
@@ -74,7 +106,6 @@ if(LINUX)
   set(CXX_STANDARD_REQUIRED ON)
 endif()
 
-set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 set(CMAKE_LINK_WHAT_YOU_USE TRUE)
 
 # One variable that determines whether the current cmake process is being run
@@ -185,27 +216,51 @@ endif()
 
 # For non-supported platforms, turn USE_DISTRIBUTED off by default. It is not
 # tested and likely won't work without additional changes.
-if(NOT LINUX AND NOT WIN32)
-  set(USE_DISTRIBUTED
-      OFF
-      CACHE STRING "Use distributed")
+if (NOT LINUX AND NOT WIN32 AND NOT APPLE)
+  set(USE_DISTRIBUTED OFF CACHE BOOL "Use distributed")
+endif()
+
   # On macOS, if USE_DISTRIBUTED is enabled (specified by the user), then make
   # Gloo build with the libuv transport.
-  if(APPLE AND USE_DISTRIBUTED)
-    set(USE_LIBUV
-        ON
-        CACHE STRING "")
+if (LINUX OR APPLE AND USE_DISTRIBUTED)
+  set(USE_LIBUV ON CACHE BOOL "USE_LIBUV" FORCE)
+endif()
+
+find_package(Python3 COMPONENTS Interpreter Development)
+
+if (NOT DEFINED Python3_EXECUTABLE)
+  find_package(Python3 COMPONENTS Interpreter Development)
+  if (NOT Python3_FOUND)
+    set(Python3_EXECUTABLE "python3")
+    message(WARNING "Found the Python3 Interpreter but not the Development module.")
   endif()
 endif()
+
+message(STATUS "Python3_EXECUTABLE: ${Python3_EXECUTABLE}")
+message(STATUS "Python3_INCLUDE_DIRS: ${Python3_INCLUDE_DIRS}")
+message(STATUS "Python3_LIBRARIES: ${Python3_LIBRARIES}")
+message(STATUS "Python3_LIBRARY: ${Python3_LIBRARY}")
+message(STATUS "Python3_SITELIB: ${Python3_SITELIB}")
+
+if (Python3_FOUND)
+  include_directories(${Python3_INCLUDE_DIRS})
+  string(REPLACE "/usr/local/lib" "/usr/lib64" Python3_SITELIB ${Python3_SITELIB})
+endif()
+
+message(STATUS "Python3_SITELIB: ${Python3_SITELIB}")
+
+set(PYTHON_EXECUTABLE ${Python3_EXECUTABLE} CACHE STRING "python3" FORCE)
+set(PYTHON_INCLUDE_DIRS ${Python3_INCLUDE_DIRS} CACHE STRING "python3-includes" FORCE)
+set(PYTHON_LIBRARY ${Python3_LIBRARIES} CACHE STRING "python3-library" FORCE)
 
 # ---[ Options. Note to developers: if you add an option below, make sure you
 # also add it to cmake/Summary.cmake so that the summary prints out the option
 # values.
 include(CMakeDependentOption)
 option(ATEN_NO_TEST "Do not build ATen test binaries" OFF)
-option(BUILD_BINARY "Build C++ binaries" OFF)
+option(BUILD_BINARY "Build C++ binaries" ON)
 option(BUILD_CUSTOM_PROTOBUF
-       "Build and use Caffe2's own protobuf under third_party" ON)
+       "Build and use Caffe2's own protobuf under third_party" OFF)
 option(BUILD_PYTHON "Build Python binaries" ON)
 option(BUILD_LITE_INTERPRETER "Master flag to build Lite Interpreter" OFF)
 option(BUILD_SHARED_LIBS "Build libcaffe2.so" ON)
@@ -256,13 +311,24 @@ cmake_dependent_option(USE_ROCM "Use ROCm" ON "LINUX OR WIN32" OFF)
 cmake_dependent_option(USE_ROCM_CK_GEMM "Use ROCm Composable Kernel for GEMMs" ON "USE_ROCM;NOT WIN32" OFF)
 option(USE_ROCM_CK_SDPA "Use ROCm Composable Kernel for SDPA" OFF)
 option(CAFFE2_STATIC_LINK_CUDA "Statically link CUDA libraries" OFF)
-cmake_dependent_option(USE_CUDNN "Use cuDNN" ON "USE_CUDA" OFF)
+if (APPLE)
+  cmake_dependent_option(USE_CUDNN "Use cuDNN" OFF "USE_CUDA" OFF)
+else()
+  cmake_dependent_option(USE_CUDNN "Use cuDNN" ON "USE_CUDA" ON)
+endif()
 cmake_dependent_option(USE_STATIC_CUDNN "Use cuDNN static libraries" OFF
                        "USE_CUDNN" OFF)
-cmake_dependent_option(USE_CUSPARSELT "Use cuSPARSELt" ON "USE_CUDA" OFF)
-cmake_dependent_option(USE_CUDSS "Use cuDSS" ON "USE_CUDA" OFF)
+
+if (APPLE)
+  cmake_dependent_option(USE_CUSPARSELT "Use cuSPARSELt" OFF "USE_CUDA" OFF)
+  cmake_dependent_option(USE_CUDSS "Use cuDSS" OFF "USE_CUDA" OFF)
+else()
+  cmake_dependent_option(USE_CUSPARSELT "Use cuSPARSELt" ON "USE_CUDA" ON)
+  cmake_dependent_option(USE_CUDSS "Use cuDSS" ON "USE_CUDA" ON)
+endif()
+
 # USE_ROCM is guarded against in Dependencies.cmake because USE_ROCM is not properly defined here
-cmake_dependent_option(USE_CUFILE "Use cuFile" ON "USE_CUDA AND NOT WIN32" OFF)
+cmake_dependent_option(USE_CUFILE "Use cuFile" ON "USE_CUDA AND NOT WIN32" ON)
 option(USE_FBGEMM "Use FBGEMM (quantized 8-bit server operators)" ON)
 option(USE_KINETO "Use Kineto profiling library" ON)
 option(USE_CUPTI_SO "Use CUPTI as a shared library" ON)
@@ -293,8 +359,8 @@ cmake_dependent_option(USE_NUMA "Use NUMA. Only available on Linux." ON "LINUX"
 cmake_dependent_option(USE_NVRTC "Use NVRTC. Only available if USE_CUDA is on."
                        OFF "USE_CUDA" OFF)
 option(USE_NUMPY "Use NumPy" ON)
-option(USE_OBSERVERS "Use observers module." OFF)
-option(USE_OPENCL "Use OpenCL" OFF)
+option(USE_OBSERVERS "Use observers module." ON)
+option(USE_OPENCL "Use OpenCL" ON)
 option(USE_OPENMP "Use OpenMP for parallel code" ON)
 option(USE_PRECOMPILED_HEADERS "Use pre-compiled headers to accelerate build."
        OFF)
@@ -351,9 +417,10 @@ cmake_dependent_option(USE_C10D_UCC "USE C10D UCC" ON "USE_DISTRIBUTED;USE_UCC"
 cmake_dependent_option(
     USE_GLOO "Use Gloo. Only available if USE_DISTRIBUTED is on." ON
     "USE_DISTRIBUTED" OFF)
-cmake_dependent_option(
-  USE_GLOO_WITH_OPENSSL "Use Gloo with OpenSSL. Only available if USE_GLOO is on." OFF
-    "USE_GLOO AND LINUX AND NOT INTERN_BUILD_MOBILE" OFF)
+cmake_dependent_option(USE_GLOO_WITH_OPENSSL
+                       "Use Gloo with OpenSSL. Only available if USE_GLOO is on."
+                       ON
+                       "USE_GLOO AND LINUX AND NOT INTERN_BUILD_MOBILE" ON)
 cmake_dependent_option(
   USE_GLOO_IBVERBS "Use Gloo with ibverbs backend. Only available if USE_GLOO is on." OFF
     "USE_GLOO AND LINUX AND NOT INTERN_BUILD_MOBILE" OFF)
@@ -388,7 +455,7 @@ cmake_dependent_option(
   "NOT INTERN_BUILD_MOBILE" OFF)
 cmake_dependent_option(BUILD_FUNCTORCH "Build Functorch" ON "BUILD_PYTHON" OFF)
 cmake_dependent_option(BUILD_BUNDLE_PTXAS "Bundle PTX into torch/bin folder"
-                       OFF "USE_CUDA" OFF)
+                       ON "USE_CUDA" ON)
 cmake_dependent_option(USE_KLEIDIAI "Use KleidiAI for the ARM CPU & AARCH64 architecture." ON
                         "CPU_AARCH64" OFF)
 # prioritized text linker, ON by default for AArch64+Linux, option visible to all AArch64, x86 and ppc64le.
@@ -416,6 +483,17 @@ if(WIN32 OR (CPU_AARCH64 AND NOT APPLE))
   # Will turn on when we can fix USE_STATIC_MKL lost functionality:
   # https://github.com/pytorch/pytorch/pull/138996
   # set(USE_MIMALLOC_ON_MKL ON)
+endif()
+
+message(STATUS "BUILD_LIBTORCHLESS: ${BUILD_LIBTORCHLESS}")
+
+# OpenMP on MacOS is in /usr/local
+if (APPLE AND ${CMAKE_SYSTEM_NAME} STREQUAL "Darwin")
+  add_compile_options("-I/usr/local/include")
+endif()
+
+if (LINUX AND USE_CUDA)
+  add_compile_options("-I${CUDA_TOOLKIT_TARGET_INCLUDE}")
 endif()
 
 if(USE_CCACHE)
@@ -479,12 +557,12 @@ endif()
 # USE_SYSTEM_LIBS is a shortcut variable to toggle all the # USE_SYSTEM_*
 # variables on. Individual USE_SYSTEM_* variables can be toggled with
 # USE_SYSTEM_LIBS being "OFF".
-option(USE_SYSTEM_LIBS "Use all available system-provided libraries." OFF)
-option(USE_SYSTEM_CPUINFO "Use system-provided cpuinfo." OFF)
+option(USE_SYSTEM_LIBS "Use all available system-provided libraries." ON)
+option(USE_SYSTEM_CPUINFO "Use system-provided cpuinfo." ON)
 option(USE_SYSTEM_SLEEF "Use system-provided sleef." OFF)
 option(USE_SYSTEM_GLOO "Use system-provided gloo." OFF)
 option(USE_SYSTEM_FP16 "Use system-provided fp16." OFF)
-option(USE_SYSTEM_PYBIND11 "Use system-provided PyBind11." OFF)
+option(USE_SYSTEM_PYBIND11 "Use system-provided PyBind11." ON)
 option(USE_SYSTEM_PTHREADPOOL "Use system-provided pthreadpool." OFF)
 option(USE_SYSTEM_PSIMD "Use system-provided psimd." OFF)
 option(USE_SYSTEM_FXDIV "Use system-provided fxdiv." OFF)
@@ -493,25 +571,91 @@ option(USE_SYSTEM_ONNX "Use system-provided onnx." OFF)
 option(USE_SYSTEM_XNNPACK "Use system-provided xnnpack." OFF)
 option(USE_SYSTEM_NVTX "Use system-provided nvtx." OFF)
 option(USE_GOLD_LINKER "Use ld.gold to link" OFF)
+
 if(USE_SYSTEM_LIBS)
-  set(USE_SYSTEM_CPUINFO ON)
-  set(USE_SYSTEM_SLEEF ON)
-  set(USE_SYSTEM_GLOO ON)
-  set(BUILD_CUSTOM_PROTOBUF OFF)
-  set(USE_SYSTEM_EIGEN_INSTALL ON)
-  set(USE_SYSTEM_FP16 ON)
-  set(USE_SYSTEM_PTHREADPOOL ON)
-  set(USE_SYSTEM_PSIMD ON)
-  set(USE_SYSTEM_FXDIV ON)
-  set(USE_SYSTEM_BENCHMARK ON)
-  set(USE_SYSTEM_ONNX ON)
-  set(USE_SYSTEM_XNNPACK ON)
-  set(USE_SYSTEM_PYBIND11 ON)
-  if(USE_NCCL)
-    set(USE_SYSTEM_NCCL ON)
+  if (LINUX)
+    set(USE_SYSTEM_CPUINFO ON CACHE BOOL "USE_SYSTEM_CPUINFO" FORCE)
+  elseif (APPLE)
+    set(USE_SYSTEM_CPUINFO OFF CACHE BOOL "USE_SYSTEM_CPUINFO" FORCE)
   endif()
-  set(USE_SYSTEM_NVTX ON)
+  if (LINUX)
+    set(USE_SYSTEM_SLEEF ON CACHE BOOL "USE_SYSTEM_SLEEF" FORCE)
+  elseif(APPLE)
+    set(USE_SYSTEM_SLEEF ON CACHE BOOL "USE_SYSTEM_SLEEF" FORCE)
+  else()
+    set(USE_SYSTEM_SLEEF OFF CACHE BOOL "USE_SYSTEM_SLEEF" FORCE)
+  endif()
+  set(USE_SYSTEM_GLOO OFF CACHE BOOL "USE_SYSTEM_GLOO" FORCE)
+  set(BUILD_CUSTOM_PROTOBUF OFF CACHE BOOL "BUILD_CUSTOM_PROTOBUF" FORCE)
+  if (LINUX)
+    set(USE_SYSTEM_EIGEN_INSTALL ON CACHE BOOL "USE_SYSTEM_EIGEN_INSTALL" FORCE)
+  else()
+    set(USE_SYSTEM_EIGEN_INSTALL OFF CACHE BOOL "USE_SYSTEM_EIGEN_INSTALL" FORCE)
+  endif()
+  if (LINUX)
+    set(USE_SYSTEM_FP16 ON CACHE BOOL "USE_SYSTEM_FP16" FORCE)
+  else()
+    set(USE_SYSTEM_FP16 OFF CACHE BOOL "USE_SYSTEM_FP16" FORCE)
+  endif()
+  if (LINUX)
+    set(USE_SYSTEM_PTHREADPOOL ON CACHE BOOL "USE_SYSTEM_PTHREADPOOL" FORCE)
+  else()
+    set(USE_SYSTEM_PTHREADPOOL OFF CACHE BOOL "USE_SYSTEM_PTHREADPOOL" FORCE)
+  endif()
+  if (LINUX)
+    set(USE_SYSTEM_PSIMD ON CACHE BOOL "USE_SYSTEM_PSIMD" FORCE)
+  else()
+    set(USE_SYSTEM_PSIMD OFF CACHE BOOL "USE_SYSTEM_PSIMD" FORCE)
+  endif()
+  if (LINUX)
+    set(USE_SYSTEM_FXDIV ON CACHE BOOL "USE_SYSTEM_FXDIV" FORCE)
+  else()
+    set(USE_SYSTEM_FXDIV OFF CACHE BOOL "USE_SYSTEM_FXDIV" FORCE)
+  endif()
+  set(USE_SYSTEM_BENCHMARK OFF CACHE BOOL "USE_SYSTEM_BENCHMARK" FORCE)
+  if (LINUX)
+    set(USE_SYSTEM_ONNX ON CACHE BOOL "USE_SYSTEM_ONNX" FORCE)
+  elseif(APPLE)
+    set(USE_SYSTEM_ONNX ON CACHE BOOL "USE_SYSTEM_ONNX" FORCE)
+  endif()
+  set(USE_SYSTEM_XNNPACK OFF CACHE BOOL "USE_SYSTEM_XNNPACK" FORCE)
+  set(USE_SYSTEM_PYBIND11 ON CACHE BOOL "USE_SYSTEM_PYBIND11" FORCE)
+  if(USE_NCCL)
+    set(USE_SYSTEM_NCCL ON CACHE BOOL "USE_SYSTEM_NCCL" FORCE)
+  endif()
+  if (LINUX)
+    set(USE_SYSTEM_NVTX ON CACHE BOOL "USE_SYSTEM_NVTX" FORCE)
+  else()
+    set(USE_SYSTEM_NVTX OFF CACHE BOOL "USE_SYSTEM_NVTX" FORCE)
+  endif()
 endif()
+
+if (NOT ${CMAKE_C_FLAGS} STREQUAL "")
+  set(CMAKE_C_FLAGS ${CMAKE_C_FLAGS} CACHE STRING "CMAKE_C_FLAGS" FORCE)
+endif()
+if (NOT ${CMAKE_CXX_FLAGS} STREQUAL "")
+  set(CMAKE_CXX_FLAGS ${CMAKE_CXX_FLAGS} CACHE STRING "CMAKE_CXX_FLAGS" FORCE)
+endif()
+
+message(STATUS "")
+message(STATUS "********** Options Summary **********")
+message(STATUS "USE_SYSTEM_CPUINFO:           ${USE_SYSTEM_CPUINFO}")
+message(STATUS "USE_SYSTEM_SLEEF:             ${USE_SYSTEM_SLEEF}")
+message(STATUS "USE_SYSTEM_GLOO:              ${USE_SYSTEM_GLOO}")
+message(STATUS "BUILD_CUSTOM_PROTOBUF:        ${BUILD_CUSTOM_PROTOBUF}")
+message(STATUS "USE_SYSTEM_EIGEN_INSTALL:     ${USE_SYSTEM_EIGEN_INSTALL}")
+message(STATUS "USE_SYSTEM_FP16:              ${USE_SYSTEM_FP16}")
+message(STATUS "USE_SYSTEM_PTHREADPOOL:       ${USE_SYSTEM_PTHREADPOOL}")
+message(STATUS "USE_SYSTEM_PSIMD:             ${USE_SYSTEM_PSIMD}")
+message(STATUS "USE_SYSTEM_FXDIV:             ${USE_SYSTEM_FXDIV}")
+message(STATUS "USE_SYSTEM_BENCHMARK:         ${USE_SYSTEM_BENCHMARK}")
+message(STATUS "USE_SYSTEM_ONNX:              ${USE_SYSTEM_ONNX}")
+message(STATUS "USE_SYSTEM_XNNPACK:           ${USE_SYSTEM_XNNPACK}")
+message(STATUS "USE_SYSTEM_PYBIND11:          ${USE_SYSTEM_PYBIND11}")
+message(STATUS "USE_SYSTEM_NCCL:              ${USE_SYSTEM_NCCL}")
+message(STATUS "USE_SYSTEM_NVTX:              ${USE_SYSTEM_NVTX}")
+message(STATUS "******** End Options Summary ********")
+message(STATUS "")
 
 # /Z7 override option When generating debug symbols, CMake default to use the
 # flag /Zi. However, it is not compatible with sccache. So we rewrite it off.
@@ -573,6 +717,26 @@ if(LINUX)
   if(NOT ${CMAKE_SHARED_LINKER_FLAGS} MATCHES "${ENV_LDFLAGS}")
      set(CMAKE_SHARED_LINKER_FLAGS
          "${CMAKE_SHARED_LINKER_FLAGS} ${ENV_LDFLAGS}")
+  endif()
+endif()
+
+if (LINUX)
+  if (USE_SYSTEM_ONNX)
+    if (NOT DEFINED ONNX_CMAKE_CONFIG)
+      message(FATAL_ERROR
+              "USE_SYSTEM_ONNX is set but the location of the ONNX CMake Config is not.")
+    endif()
+    set(CMAKE_MODULE_PATH ${CMAKE_MODULE_PATH} "${ONNX_CMAKE_CONFIG}")
+    include(ONNXConfig)
+  endif()
+elseif (APPLE AND ${CMAKE_SYSTEM_NAME} STREQUAL "Darwin")
+  if (USE_SYSTEM_ONNX)
+    if (NOT DEFINED ONNX_CMAKE_CONFIG)
+      message(FATAL_ERROR
+              "USE_SYSTEM_ONNX is set but the location of the ONNX CMake Config is not.")
+    endif()
+    set(CMAKE_MODULE_PATH ${CMAKE_MODULE_PATH} "${ONNX_CMAKE_CONFIG}")
+    include(ONNXConfig)
   endif()
 endif()
 
@@ -751,7 +915,7 @@ if(USE_PRIORITIZED_TEXT_FOR_LD)
   set(LINKER_SCRIPT_FILE_OUT "${CMAKE_SOURCE_DIR}/cmake/linker_script.ld")
 
   execute_process(
-    COMMAND ${Python_EXECUTABLE}
+    COMMAND ${Python3_EXECUTABLE}
             ${CMAKE_SOURCE_DIR}/tools/setup_helpers/generate_linker_script.py
             --filein "${LINKER_SCRIPT_FILE_IN}"
             --fout  "${LINKER_SCRIPT_FILE_OUT}"
@@ -855,12 +1019,13 @@ set(CAFFE2_ALLOWLIST
 # Set default build type
 if(NOT CMAKE_BUILD_TYPE)
   message(STATUS "Build type not set - defaulting to Release")
-  set(CMAKE_BUILD_TYPE
-      "Release"
-      CACHE
-        STRING
-        "Choose the type of build from: Debug Release RelWithDebInfo MinSizeRel Coverage."
-        FORCE)
+  set(CMAKE_BUILD_TYPE "Release" CACHE STRING
+      "Choose the type of build from: Debug Release RelWithDebInfo MinSizeRel Coverage."
+      FORCE)
+endif()
+
+if ("${CMAKE_BUILD_TYPE}" STREQUAL "Release")
+  add_definitions(-DNDEBUG)
 endif()
 
 # The below means we are cross compiling for arm64 or x86_64 on MacOSX
@@ -1009,21 +1174,6 @@ if(USE_PYTORCH_QNNPACK)
   string(APPEND CMAKE_CXX_FLAGS " -DUSE_PYTORCH_QNNPACK")
 endif()
 
-# Enable sleef on macOS with Apple silicon by default
-if((${CMAKE_SYSTEM_NAME} STREQUAL "Darwin") AND ("${CMAKE_SYSTEM_PROCESSOR}" STREQUAL "arm64"))
-  message(STATUS "Running on macOS with Apple silicon")
-  string(APPEND CMAKE_CXX_FLAGS " -DAT_BUILD_ARM_VEC256_WITH_SLEEF")
-  add_definitions(-DAT_BUILD_ARM_VEC256_WITH_SLEEF)
-endif()
-
-# Enable sleef on Arm(R) architecture by default (except Android)
-if((NOT ${CMAKE_SYSTEM_NAME} STREQUAL "Android")
-  AND("${CMAKE_SYSTEM_PROCESSOR}" MATCHES "aarch64"))
-  string(APPEND CMAKE_CXX_FLAGS " -DAT_BUILD_ARM_VEC256_WITH_SLEEF")
-  add_definitions(-DAT_BUILD_ARM_VEC256_WITH_SLEEF)
-endif()
-
-
 if(USE_XNNPACK)
   string(APPEND CMAKE_CXX_FLAGS " -DUSE_XNNPACK")
 endif()
@@ -1131,20 +1281,13 @@ if(NOT MSVC)
 
   # Use ld.gold if available, fall back to ld.bfd (the default ld) if not
   if(USE_GOLD_LINKER)
-    if(USE_DISTRIBUTED AND USE_MPI)
-      # Same issue as here with default MPI on Ubuntu
-      # https://bugs.launchpad.net/ubuntu/+source/deal.ii/+bug/1841577
-      message(WARNING "Refusing to use gold when USE_MPI=1")
-    else()
       execute_process(
         COMMAND "${CMAKE_C_COMPILER}" -fuse-ld=gold -Wl,--version
         ERROR_QUIET
         OUTPUT_VARIABLE LD_VERSION)
       if(NOT "${LD_VERSION}" MATCHES "GNU gold")
-        message(
-          WARNING
-            "USE_GOLD_LINKER was set but ld.gold isn't available, turning it off"
-        )
+      message(WARNING
+              "USE_GOLD_LINKER was set but ld.gold isn't available, turning it off")
         set(USE_GOLD_LINKER OFF)
       else()
         message(STATUS "ld.gold is available, using it to link")
@@ -1155,6 +1298,30 @@ if(NOT MSVC)
             "${CMAKE_MODULE_LINKER_FLAGS} -fuse-ld=gold")
       endif()
     endif()
+
+  if (LINUX AND ("${CMAKE_CXX_COMPILER_ID}" STREQUAL "GNU" OR
+                 "${CMAKE_CXX_COMPILER_ID}" STREQUAL "Clang"))
+    string(APPEND CMAKE_C_FLAGS " -mcmodel=large -fPIC")
+    string(APPEND CMAKE_CXX_FLAGS " -mcmodel=large -fPIC")
+    string(APPEND CMAKE_C_FLAGS_RELEASE " -mcmodel=large -fPIC")
+    string(APPEND CMAKE_CXX_FLAGS_RELEASE " -mcmodel=large -fPIC")
+    string(APPEND CMAKE_C_FLAGS_DEBUG " -mcmodel=large -fPIC")
+    string(APPEND CMAKE_CXX_FLAGS_DEBUG " -mcmodel=large -fPIC")
+    if ("${CMAKE_LINKER_TYPE}" STREQUAL "LLD" OR
+        "${CMAKE_LINKER_TYPE}" STREQUAL "BFD")
+      set(CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} -Wl,--no-relax")
+      set(CMAKE_SHARED_LINKER_FLAGS "${CMAKE_SHARED_LINKER_FLAGS} -Wl,--no-relax")
+      set(CMAKE_MODULE_LINKER_FLAGS "${CMAKE_MODULE_LINKER_FLAGS} -Wl,--no-relax")
+    endif()
+  endif()
+
+  if (LINUX AND ("${CMAKE_CXX_COMPILER_ID}" STREQUAL "GNU"))
+    string(APPEND CMAKE_C_FLAGS " -pthread -fopenmp")
+    string(APPEND CMAKE_CXX_FLAGS " -pthread -fopenmp")
+  endif()
+
+  if ("${CMAKE_CXX_COMPILER_ID}" STREQUAL "Clang")
+    string(APPEND CMAKE_CXX_FLAGS " -Wno-vla-cxx-extension")
   endif()
 
   append_cxx_flag_if_supported("-Wno-error=old-style-cast" CMAKE_CXX_FLAGS)
@@ -1240,11 +1407,18 @@ if(USE_CPP_CODE_COVERAGE)
 endif()
 
 if(APPLE)
+  set(CMAKE_OBJC_COMPILER ${CMAKE_C_COMPILER})
+  set(CMAKE_OBJCXX_COMPILER ${CMAKE_CXX_COMPILER})
+  set(CMAKE_LINKER_TYPE LLD)
   if(USE_MPS)
+    string(APPEND CMAKE_OBJC_FLAGS " -fuse-ld=lld")
+    string(APPEND CMAKE_OBJC_FLAGS " -fno-color-diagnostics")
+    string(APPEND CMAKE_OBJC_FLAGS " -DUSE_MPS -fno-objc-arc")
+    string(APPEND CMAKE_OBJCXX_FLAGS " -fuse-ld=lld")
+    string(APPEND CMAKE_OBJCXX_FLAGS " -fno-color-diagnostics")
     string(APPEND CMAKE_OBJCXX_FLAGS " -DUSE_MPS -fno-objc-arc")
     string(APPEND CMAKE_CXX_FLAGS " -DUSE_MPS")
-    string(
-      APPEND
+    string(APPEND
       CMAKE_SHARED_LINKER_FLAGS
       " -weak_framework Foundation -weak_framework MetalPerformanceShaders -weak_framework MetalPerformanceShadersGraph -weak_framework Metal -weak_framework IOKit"
     )
@@ -1309,6 +1483,8 @@ endif()
 add_subdirectory(torch/headeronly)  # headeronly headers
 add_subdirectory(c10)
 add_subdirectory(caffe2)
+# add_subdirectory(third_party/cutlass)
+# include_directories(third_party/cutlass/include)
 
 # ---[ CMake related files Uninstall option.
 if(NOT TARGET caffe2_uninstall)
@@ -1336,6 +1512,17 @@ if(USE_CUDA OR USE_ROCM)
   # TODO: check if we should include other cuda dependency libraries to the
   # interface as well.
 
+endif()
+
+if (USE_CUDA)
+  enable_language(CUDA)
+  set(CUDA_VERBOSE_BUILD ON)
+  set(CMAKE_CUDA_FLAGS "${CMAKE_CUDA_FLAGS} -Wno-deprecated-gpu-targets")
+  set(CMAKE_CUDA_FLAGS "${CMAKE_CUDA_FLAGS} -allow-unsupported-compiler")
+  set(CUTLASS_CUDA_NVCC_FLAGS "${CUTLASS_CUDA_NVCC_FLAGS} -Wno-deprecated-gpu-targets")
+  set(CUTLASS_CUDA_NVCC_FLAGS "${CUTLASS_CUDA_NVCC_FLAGS} -allow-unsupported-compiler")
+  set(CUDA_NVCC_FLAGS "${CUDA_NVCC_FLAGS} -Wno-deprecated-gpu-targets")
+  set(CUDA_NVCC_FLAGS "${CUDA_NVCC_FLAGS} -allow-unsupported-compiler")
 endif()
 
 # Note(jiayq): when building static libraries, all PRIVATE dependencies will
@@ -1383,6 +1570,15 @@ if(BUILD_SHARED_LIBS)
     FILES ${PROJECT_SOURCE_DIR}/cmake/Modules/FindSYCLToolkit.cmake
     DESTINATION share/cmake/Caffe2/
     COMPONENT dev)
+  install(
+    FILES ${PROJECT_SOURCE_DIR}/cmake/Modules/FindOpenBLAS.cmake
+    DESTINATION share/cmake/Caffe2/
+    COMPONENT dev)
+  install(
+    FILES ${PROJECT_SOURCE_DIR}/cmake/Modules/FindNVTX3.cmake
+    DESTINATION share/cmake/Caffe2/
+    COMPONENT dev)
+
   if(NOT BUILD_LIBTORCHLESS)
     install(
       EXPORT Caffe2Targets

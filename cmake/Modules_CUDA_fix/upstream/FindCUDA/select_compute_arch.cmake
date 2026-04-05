@@ -19,8 +19,10 @@
 
 if(CMAKE_CUDA_COMPILER_LOADED) # CUDA as a language
   if(CMAKE_CUDA_COMPILER_ID STREQUAL "NVIDIA"
-      AND CMAKE_CUDA_COMPILER_VERSION MATCHES "^([0-9]+\\.[0-9]+)")
+      AND CMAKE_CUDA_COMPILER_VERSION MATCHES "^([0-9]+\\.[0-9]+)"
+      OR CMAKE_CUDA_COMPILER_VERSION MATCHES "^([0-9]+\\.[0-9]+\\.[0-9]+)")
     set(CUDA_VERSION "${CMAKE_MATCH_1}")
+    message(STATUS "CUDA_VERSION set to ${CUDA_VERSION}")
   endif()
 endif()
 
@@ -34,6 +36,8 @@ set(CUDA_COMMON_GPU_ARCHITECTURES "3.5" "5.0")
 
 # This list is used to filter CUDA archs when autodetecting
 set(CUDA_ALL_GPU_ARCHITECTURES "3.5" "5.0")
+
+message(STATUS "Detected CUDA_VERSION: ${CUDA_VERSION}")
 
 if(CUDA_VERSION VERSION_GREATER "10.5")
   list(APPEND CUDA_KNOWN_GPU_ARCHITECTURES "Ampere")
@@ -141,7 +145,14 @@ function(CUDA_DETECT_INSTALLED_GPUS OUT_VARIABLE)
       string(REPLACE "2.1" "2.1(2.0)" compute_capabilities "${compute_capabilities}")
       set(CUDA_GPU_DETECT_OUTPUT ${compute_capabilities}
         CACHE INTERNAL "Returned GPU architectures from detect_gpus tool" FORCE)
+      message(STATUS "Detected compute capabilities: ${CUDA_GPU_DETECT_OUTPUT}")
     endif()
+    endif()
+
+  message(STATUS "Detected compute capabilities: ${CUDA_GPU_DETECT_OUTPUT}")
+
+  if (NOT CUDA_GPU_DETECT_OUTPUT)
+    set(CUDA_GPU_DETECT_OUTPUT "7.5;8.0;8.6;8.6+PTX;8.9;8.9+PTX;9.0;9.0a;10.0;10.0a;10.1;10.1a;10.5;12.0;12.0a")
   endif()
 
   if(NOT CUDA_GPU_DETECT_OUTPUT)

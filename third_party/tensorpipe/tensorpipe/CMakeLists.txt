@@ -190,10 +190,10 @@ list(APPEND TP_INCLUDE_DIRS $<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}/third_party/
 ## Target
 
 # Add the tensorpipe library target
-add_library(tensorpipe ${TP_STATIC_OR_SHARED} ${TP_SRCS})
+add_library(tensorpipe SHARED ${TP_SRCS})
 
 # Set target properties
-if(BUILD_SHARED_LIBS)
+if (BUILD_SHARED_LIBS)
   set_target_properties(tensorpipe PROPERTIES POSITION_INDEPENDENT_CODE 1)
 endif()
 
@@ -221,7 +221,12 @@ install(FILES ${CMAKE_CURRENT_BINARY_DIR}/config.h
 
 ## CUDA
 
-if(TP_USE_CUDA)
+message(STATUS "tensorpipe/tensorpipe: TP_USE_CUDA: ${TP_USE_CUDA}")
+message(STATUS "tensorpipe/tensorpipe: CUDA_LIBRARIES: ${CUDA_LIBRARIES}")
+message(STATUS "tensorpipe/tensorpipe: CUDA_INCLUDE_DIRS: ${CUDA_INCLUDE_DIRS}")
+message(STATUS "tensorpipe/tensorpipe: BUILD_SHARED_LIBS: ${BUILD_SHARED_LIBS}")
+
+if (TP_USE_CUDA)
   # TP_SRCS is the list of source files that we need to build libtensorpipe.
   set(TP_CUDA_SRCS)
 
@@ -295,7 +300,7 @@ if(TP_USE_CUDA)
 
   configure_file(config_cuda.h.in config_cuda.h)
 
-  add_library(tensorpipe_cuda ${TP_STATIC_OR_SHARED} ${TP_CUDA_SRCS})
+  add_library(tensorpipe_cuda SHARED ${TP_CUDA_SRCS})
 
   if(BUILD_SHARED_LIBS)
     set_target_properties(tensorpipe_cuda PROPERTIES POSITION_INDEPENDENT_CODE 1)

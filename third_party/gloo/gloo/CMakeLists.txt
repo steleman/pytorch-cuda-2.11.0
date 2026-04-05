@@ -4,6 +4,28 @@ set(GLOO_SRCS)
 # GLOO_HDRS is the list of header files that we need to install.
 set(GLOO_HDRS)
 
+include(FindPackageHandleStandardArgs)
+
+if (USE_CUDA)
+  set(GLOO_USE_CUDA_TOOLKIT True)
+else()
+  set(GLOO_USE_CUDA_TOOLKIT False)
+endif()
+
+message(STATUS "gloo/gloo: GLOO_USE_CUDA_TOOLKIT: ${GLOO_USE_CUDA_TOOLKIT}")
+message(STATUS "gloo/gloo: USE_CUDA: ${USE_CUDA}")
+message(STATUS "gloo/gloo: USE_NCCL: ${USE_NCCL}")
+
+if (USE_NCCL)
+  find_package(NCCL)
+  if (NOT NCCL_FOUND)
+    message(WARNING "gloo/gloo: NCCL was requested but was not found.")
+  else()
+    message(STATUS "gloo/gloo: Found NCCL.")
+    message(STATUS "gloo/gloo: Found NCCL_LIBRARY: ${NCCL_LIBRARY}")
+  endif()
+endif()
+
 # Compiled sources in root directory
 list(APPEND GLOO_SRCS
   "${CMAKE_CURRENT_SOURCE_DIR}/algorithm.cc"
@@ -76,8 +98,8 @@ endif()
 # Compile TCP transport only on Linux (it uses epoll(2))
 if(${CMAKE_SYSTEM_NAME} STREQUAL "Linux")
   set(GLOO_HAVE_TRANSPORT_TCP 1)
-  if(${USE_TCP_OPENSSL_LINK} OR ${USE_TCP_OPENSSL_LOAD})
-    find_package(OpenSSL 1.1 REQUIRED EXACT)
+  if(USE_TCP_OPENSSL_LINK OR USE_TCP_OPENSSL_LOAD)
+    find_package(OpenSSL REQUIRED)
     set(GLOO_HAVE_TRANSPORT_TCP_TLS 1)
   else()
     set(GLOO_HAVE_TRANSPORT_TCP_TLS 0)
@@ -103,12 +125,15 @@ endif()
 
 add_subdirectory(common)
 add_subdirectory(mpi)
+
 if(USE_CUDA AND USE_NCCL)
   add_subdirectory(nccl)
 endif()
+
 if(USE_ROCM AND USE_RCCL)
   add_subdirectory(nccl)
 endif()
+
 add_subdirectory(rendezvous)
 add_subdirectory(transport)
 
@@ -127,35 +152,58 @@ endif()
 
 # Write configuration header.
 # Set variables so macros have GLOO_ prefix.
-set(GLOO_USE_CUDA ${USE_CUDA})
-set(GLOO_USE_NCCL ${USE_NCCL})
-set(GLOO_USE_ROCM ${USE_ROCM})
-set(GLOO_USE_RCCL ${USE_RCCL})
-set(GLOO_USE_REDIS ${USE_REDIS})
-set(GLOO_USE_IBVERBS ${USE_IBVERBS})
-set(GLOO_USE_MPI ${USE_MPI})
-set(GLOO_USE_AVX ${USE_AVX})
-set(GLOO_USE_LIBUV ${USE_LIBUV})
+set(GLOO_USE_CUDA ON CACHE BOOL "GLOO_USE_CUDA" FORCE)
+set(GLOO_USE_NCCL ON CACHE BOOL "GLOO_USE_NCCL" FORCE)
+set(GLOO_USE_ROCM OFF CACHE BOOL "GLOO_USE_ROCM" FORCE)
+set(GLOO_USE_RCCL OFF CACHE BOOL "GLOO_USE_RCCL" FORCE)
+set(GLOO_USE_REDIS OFF CACHE BOOL "GLOO_USE_REDIS" FORCE)
+set(GLOO_USE_IBVERBS ON CACHE BOOL "GLOO_USE_IBVERBS" FORCE)
+set(GLOO_USE_MPI ON CACHE BOOL "GLOO_USE_MPI" FORCE)
+set(GLOO_USE_AVX ON CACHE BOOL "GLOO_USE_AVX" FORCE)
+set(GLOO_USE_LIBUV ON CACHE BOOL "GLOO_USE_LIBUV" FORCE)
+
+
+message(STATUS "GLOO_USE_CUDA: ${GLOO_USE_CUDA}")
+message(STATUS "GLOO_USE_NCCL: ${GLOO_USE_NCCL}")
+message(STATUS "GLOO_USE_ROCM: ${GLOO_USE_ROCM}")
+message(STATUS "GLOO_USE_RCCL: ${GLOO_USE_RCCL}")
+message(STATUS "GLOO_USE_REDIS: ${GLOO_USE_REDIS}")
+message(STATUS "GLOO_USE_IBVERBS: ${GLOO_USE_IBVERBS}")
+message(STATUS "GLOO_USE_MPI: ${GLOO_USE_MPI}")
+message(STATUS "GLOO_USE_AVX: ${GLOO_USE_AVX}")
+message(STATUS "GLOO_USE_LIBUV: ${GLOO_USE_LIBUV}")
+
 configure_file(config.h.in config.h)
 
-add_library(gloo ${GLOO_STATIC_OR_SHARED} ${GLOO_SRCS})
-if(USE_CUDA)
+add_library(gloo SHARED ${GLOO_SRCS})
+
+if (USE_CUDA)
+  enable_language(CUDA)
   if(GLOO_USE_CUDA_TOOLKIT)
-    enable_language(CUDA)
-    add_library(gloo_cuda ${GLOO_STATIC_OR_SHARED} ${GLOO_CUDA_SRCS})
+    add_library(gloo_cuda SHARED ${GLOO_CUDA_SRCS})
   else()
-    cuda_add_library(gloo_cuda ${GLOO_CUDA_SRCS} ${GLOO_STATIC_OR_SHARED})
+    cuda_add_library(gloo_cuda ${GLOO_CUDA_SRCS} SHARED)
   endif()
   target_link_libraries(gloo_cuda gloo ${gloo_cuda_DEPENDENCY_LIBS})
+  target_link_libraries(gloo_cuda cuda)
+  target_link_libraries(gloo_cuda nccl)
+  target_link_libraries(gloo_cuda ${CUDA_CUDART_LIBRARY_PATH})
 endif()
+
 if(USE_ROCM)
   gloo_hip_add_library(gloo_hip ${GLOO_HIP_SRCS})
   target_link_libraries(gloo_hip gloo)
 endif()
+
 if(USE_LIBUV)
   target_link_libraries(gloo PRIVATE uv_a)
 endif()
+
 if(USE_TCP_OPENSSL_LINK)
+  find_package(OpenSSL REQUIRED)
+  if (NOT OpenSSL_FOUND)
+    message(FATAL_ERROR "Could not find OpenSSL.")
+  endif()
   target_compile_definitions(gloo PRIVATE USE_TCP_OPENSSL_LINK)
   target_link_libraries(gloo PRIVATE OpenSSL::SSL OpenSSL::Crypto)
 elseif(USE_TCP_OPENSSL_LOAD)

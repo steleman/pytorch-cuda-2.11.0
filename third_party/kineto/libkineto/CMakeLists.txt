@@ -6,6 +6,7 @@
 
 cmake_minimum_required(VERSION 3.22 FATAL_ERROR)
 project(kineto VERSION 0.1 LANGUAGES CXX C)
+cmake_policy(SET CMP0148 OLD)
 
 #install libraries into correct locations on all platforms
 include(GNUInstallDirs)
@@ -23,7 +24,13 @@ function(get_filelist name outputvar)
 endfunction()
 
 set(KINETO_LIBRARY_TYPE "default" CACHE STRING
-  "Type of library (default, static or shared) to build")
+  "Type of library (default, static or shared) to build" FORCE)
+
+if (LINUX OR APPLE)
+set(KINETO_LIBRARY_TYPE "shared" CACHE STRING
+  "Type of library (default, static or shared) to build" FORCE)
+endif()
+
 set_property(CACHE KINETO_LIBRARY_TYPE PROPERTY STRINGS default shared static)
 option(KINETO_BUILD_TESTS "Build kineto unit tests" ON)
 option(KINETO_BUILD_BENCHMARKS "Build kineto benchmarks" OFF)
@@ -259,10 +266,15 @@ target_include_directories(kineto_api PUBLIC
       $<BUILD_INTERFACE:${LIBKINETO_INCLUDE_DIR}>)
 target_link_libraries(kineto_api PRIVATE $<BUILD_INTERFACE:fmt::fmt-header-only>)
 
+if (LINUX OR APPLE)
+  set(KINETO_LIBRARY_TYPE "shared")
+  set(BUILD_SHARED_LIBS ON CACHE BOOL "BUILD_SHARED_LIBS" FORCE)
+endif()
+
 if(KINETO_LIBRARY_TYPE STREQUAL "static")
   set(BUILD_SHARED_LIBS OFF)
 elseif(KINETO_LIBRARY_TYPE STREQUAL "shared")
-  set(BUILD_SHARED_LIBS ON)
+  set (BUILD_SHARED_LIBS ON CACHE BOOL "BUILD_SHARED_LIBS" FORCE)
   set(WINDOWS_EXPORT_ALL_SYMBOLS ON)
 elseif(NOT KINETO_LIBRARY_TYPE STREQUAL "default")
   message(FATAL_ERROR "Unsupported library type ${KINETO_LIBRARY_TYPE}")

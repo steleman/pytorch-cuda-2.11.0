@@ -6,7 +6,9 @@
  * LICENSE file in the root directory of this source tree.
  */
 
-#include "gloo/nccl/nccl.h"
+#include <c10/util/Half.h>
+#include <c10/util/BFloat16.h>
+#include "gloo/nccl/nccl.cuh"
 
 #include <algorithm>
 #include <unordered_map>
@@ -179,6 +181,18 @@ template <>
 class ncclTypeWrapper<double> {
  public:
   static const ncclDataType_t type = ncclDouble;
+};
+
+template <>
+class ncclTypeWrapper<c10::Half> {
+ public:
+  static const ncclDataType_t type = ncclHalf;
+};
+
+template <>
+class ncclTypeWrapper<c10::BFloat16> {
+ public:
+  static const ncclDataType_t type = ncclHalf;
 };
 
 template <typename T>
@@ -359,6 +373,8 @@ DEFINE_NCCL_TYPES_AND_OPS(uint64_t);
 DEFINE_NCCL_TYPES_AND_OPS(float16);
 DEFINE_NCCL_TYPES_AND_OPS(float);
 DEFINE_NCCL_TYPES_AND_OPS(double);
+DEFINE_NCCL_TYPES_AND_OPS(c10::Half);
+DEFINE_NCCL_TYPES_AND_OPS(c10::BFloat16);
 
 } // namespace nccl
 } // namespace gloo

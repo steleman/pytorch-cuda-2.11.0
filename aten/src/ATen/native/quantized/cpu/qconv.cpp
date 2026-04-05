@@ -1625,8 +1625,10 @@ static at::Tensor _quantized_convolution_onednn(
     func_name, ": dilation should contain ", kSpatialDim, " elements for ",
     kSpatialDim, "D convolution.");
   bool is_fp8 = weight.scalar_type() == c10::ScalarType::Float8_e4m3fn;
-#ifdef ONEDNN_FP8_QCONV_SUPPORTED
+#if defined (ONEDNN_FP8_QCONV_SUPPORTED) && defined(_M_AMD64)
   if (is_fp8 && !cpuinfo_has_x86_amx_fp16()) {
+#elif defined (ONEDNN_FP8_QCONV_SUPPORTED) && !defined(_M_AMD64)
+  if (is_fp8 && !cpuinfo_has_x86_avx512fp16()) {
 #else
   if (is_fp8) {
 #endif

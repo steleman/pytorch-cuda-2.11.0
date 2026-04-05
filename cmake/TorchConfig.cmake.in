@@ -141,7 +141,9 @@ if(@USE_XPU@ AND @BUILD_SHARED_LIBS@)
     append_torchlib_if_found(c10_xpu torch_xpu)
 endif()
 
-find_library(TORCH_LIBRARY torch PATHS "${TORCH_INSTALL_PREFIX}/lib")
+find_library(TORCH_LIBRARY torch
+             PATHS "${TORCH_INSTALL_PREFIX}/lib64" "${TORCH_INSTALL_PREFIX}/lib")
+
 # the statements below changes target properties on
 # - the imported target from Caffe2Targets.cmake in shared library mode (see the find_package above)
 #    - this is untested whether it is the correct (or desired) methodology in CMake

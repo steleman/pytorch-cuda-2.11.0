@@ -22,12 +22,11 @@ if(USE_KINETO)
     ${TORCH_SRC_DIR}/csrc/jit/mobile/profiler_edge.cpp)
 endif()
 
-add_library(backend_with_compiler SHARED
-        ${BACKEND_WITH_COMPILER_SRCS}
-        )
+add_library(backend_with_compiler SHARED ${BACKEND_WITH_COMPILER_SRCS})
+
 if(USE_KINETO)
-  set_target_properties(backend_with_compiler PROPERTIES COMPILE_FLAGS
-  "-DUSE_KINETO")
+  set_target_properties(backend_with_compiler PROPERTIES
+                        COMPILE_FLAGS "-DUSE_KINETO")
 endif()
 target_link_libraries(backend_with_compiler torch)
 
@@ -100,8 +99,7 @@ set(JIT_TEST_SRCS
 
 add_executable(test_jit
   ${TORCH_ROOT}/test/cpp/common/main.cpp
-  ${JIT_TEST_SRCS}
-)
+  ${JIT_TEST_SRCS})
 
 # We also build with UBSAN flag in build_asan.h
 if(USE_ASAN)
@@ -109,9 +107,7 @@ if(USE_ASAN)
   target_link_libraries(test_jit PRIVATE "-fsanitize=undefined")
 endif()
 
-target_link_libraries(
-  test_jit PRIVATE flatbuffers)
-
+target_link_libraries(test_jit PRIVATE flatbuffers)
 
 # TODO temporary until we can delete the old gtest polyfills.
 target_compile_definitions(test_jit PRIVATE USE_GTEST)
@@ -142,6 +138,7 @@ endif()
 
 if(USE_CUDA)
   target_compile_definitions(test_jit PRIVATE USE_CUDA)
+  target_link_libraries(test_jit PRIVATE torch_cuda)
   # Suppress sign compare checks for NVFUSER JIT tests
   if(NOT MSVC)
     target_compile_options(test_jit PRIVATE $<$<COMPILE_LANGUAGE:CXX>:-Wno-sign-compare>)

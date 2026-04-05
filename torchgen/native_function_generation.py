@@ -524,7 +524,6 @@ def return_str(rets: tuple[Return, ...], names: list[str]) -> str:
     else:
         return f"return {dispatcher.returns_type(rets).cpp_type()}({', '.join(names)});"
 
-
 # Given a function, and the name of a variable corresponding to the output of that function,
 # gather up all of the individual returns that are not aliased
 def gather_nonaliased_inner_rets(func: FunctionSchema, out_var: str) -> list[str]:

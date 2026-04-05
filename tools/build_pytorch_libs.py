@@ -87,16 +87,21 @@ def build_pytorch(
     cmake: CMake,
 ) -> None:
     my_env = _create_build_env()
-    if (
-        not check_negative_env_flag("USE_DISTRIBUTED")
+    if (not check_negative_env_flag("USE_DISTRIBUTED")
         and not check_negative_env_flag("USE_CUDA")
         and not check_negative_env_flag("USE_NCCL")
         and not check_env_flag("USE_SYSTEM_NCCL")
     ):
         checkout_nccl()
     build_test = not check_negative_env_flag("BUILD_TEST")
+
+    print("----------------------------------------")
+    for k, v in my_env.items():
+        print(f"{k}: {v}")
+    print("----------------------------------------")
+
     cmake.generate(
-        version, cmake_python_library, build_python, build_test, my_env, rerun_cmake
+        version, cmake_python_library, build_python, build_test, my_env, False
     )
     if cmake_only:
         return

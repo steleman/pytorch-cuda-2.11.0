@@ -1,0 +1,4864 @@
+--- aten/src/ATen/CMakeLists.txt.orig	2026-03-28 05:33:31.428352734 -0400
++++ aten/src/ATen/CMakeLists.txt	2026-03-29 10:00:03.491137508 -0400
+@@ -7,7 +7,9 @@
+   string(APPEND CMAKE_C_FLAGS " -Wno-ignored-qualifiers")
+   string(APPEND CMAKE_CXX_FLAGS " -Wno-absolute-value")
+   string(APPEND CMAKE_C_FLAGS " -Wno-absolute-value")
+-endif(NOT MSVC)
++  string(APPEND CMAKE_C_FLAGS " -fno-color-diagnostics")
++  string(APPEND CMAKE_CXX_FLAGS " -fno-color-diagnostics")
++endif()
+ 
+ # Can be compiled standalone
+ if(NOT AT_INSTALL_BIN_DIR OR NOT AT_INSTALL_LIB_DIR OR NOT AT_INSTALL_INCLUDE_DIR OR NOT AT_INSTALL_SHARE_DIR)
+--- aten/src/ATen/cpu/Utils.cpp.orig	2026-03-27 08:20:19.368020627 -0400
++++ aten/src/ATen/cpu/Utils.cpp	2026-03-29 15:37:39.515166847 -0400
+@@ -103,19 +103,37 @@
+   capabilities["avx512_4fmaps"] = cpuinfo_has_x86_avx512_4fmaps();
+ 
+   // AVX10 family
++#if defined(_M_AMD64)
+   capabilities["avx10_1"] = cpuinfo_has_x86_avx10_1();
+   capabilities["avx10_2"] = cpuinfo_has_x86_avx10_2();
++#else
++  capabilities["avx10_1"] = false;
++  capabilities["avx10_2"] = false;
++#endif
+ 
+   // AVX-VNNI-INT variants
++#if defined(_M_AMD64)
+   capabilities["avx_vnni_int8"] = cpuinfo_has_x86_avx_vnni_int8();
+   capabilities["avx_vnni_int16"] = cpuinfo_has_x86_avx_vnni_int16();
+   capabilities["avx_ne_convert"] = cpuinfo_has_x86_avx_ne_convert();
++#else
++  capabilities["avx_vnni_int8"] = false;
++  capabilities["avx_vnni_int16"] = false;
++  capabilities["avx_ne_convert"] = false;
++#endif
+ 
+   // AMX (Advanced Matrix Extensions)
++#if defined(_M_AMD64)
+   capabilities["amx_bf16"] = cpuinfo_has_x86_amx_bf16();
+   capabilities["amx_tile"] = cpuinfo_has_x86_amx_tile();
+   capabilities["amx_int8"] = cpuinfo_has_x86_amx_int8();
+   capabilities["amx_fp16"] = cpuinfo_has_x86_amx_fp16();
++#else
++  capabilities["amx_bf16"] = false;
++  capabilities["amx_tile"] = false;
++  capabilities["amx_int8"] = false;
++  capabilities["amx_fp16"] = false;
++#endif
+ 
+   // FMA
+   capabilities["fma3"] = cpuinfo_has_x86_fma3();
+@@ -179,10 +197,14 @@
+ 
+ static bool is_amx_tile_supported() {
+ #if !defined(__s390x__) && !defined(__powerpc__)
++#if defined(_M_AMD64)
+   return cpuinfo_initialize() && cpuinfo_has_x86_amx_tile();
+ #else
+   return false;
+ #endif
++#else
++  return false;
++#endif
+ }
+ 
+ bool init_amx() {
+--- aten/src/ATen/native/Blas.cpp.orig	2026-03-28 05:33:31.431352653 -0400
++++ aten/src/ATen/native/Blas.cpp	2026-03-29 15:44:37.074065131 -0400
+@@ -297,7 +297,7 @@
+           std::optional<c10::ScalarType> out_dtype,
+           bool use_fast_accum,
+           Tensor& out) {
+-#if AT_MKLDNN_ENABLED() && !defined(__powerpc__)
++#if AT_MKLDNN_ENABLED() && !defined(__powerpc__) && defined(_M_AMD64)
+   if (at::globalContext().userEnabledMkldnn()) {
+     bool mixed_dtype = mat1.scalar_type() != mat2.scalar_type();
+     if ((!mixed_dtype && cpuinfo_has_x86_amx_int8()) ||
+--- aten/src/ATen/native/mkldnn/Conv.cpp.orig	2026-03-28 05:33:31.438352465 -0400
++++ aten/src/ATen/native/mkldnn/Conv.cpp	2026-03-29 16:12:14.814077404 -0400
+@@ -161,8 +161,11 @@
+ 
+ static bool mkldnn_conv_enabled_fpmath_mode_tf32(){
+ #if defined(__x86_64__) || defined(_M_X64)
+-    return at::globalContext().float32Precision(at::Float32Backend::MKLDNN, at::Float32Op::CONV) == at::Float32Precision::TF32 &&
+-        cpuinfo_has_x86_amx_fp16();
++#if defined(_M_AMD64)
++    return at::globalContext().float32Precision(at::Float32Backend::MKLDNN, at::Float32Op::CONV) == at::Float32Precision::TF32 && cpuinfo_has_x86_amx_fp16();
++#else
++    return at::globalContext().float32Precision(at::Float32Backend::MKLDNN, at::Float32Op::CONV) == at::Float32Precision::TF32 && cpuinfo_has_x86_avx512fp16();
++#endif
+ #else
+     return false;   //TF32 not supported on power system
+ #endif
+--- aten/src/ATen/native/mkldnn/Linear.cpp.orig	2026-03-28 05:33:31.438352465 -0400
++++ aten/src/ATen/native/mkldnn/Linear.cpp	2026-03-29 16:13:19.474288665 -0400
+@@ -75,8 +75,11 @@
+ 
+ static bool use_mkldnn_tf32_linear() {
+ #if defined(__x86_64__) || defined(_M_X64)
+-    return at::globalContext().float32Precision(at::Float32Backend::MKLDNN, at::Float32Op::MATMUL) == at::Float32Precision::TF32 &&
+-      cpuinfo_has_x86_amx_fp16();
++#if defined(_M_AMD64)
++    return at::globalContext().float32Precision(at::Float32Backend::MKLDNN, at::Float32Op::MATMUL) == at::Float32Precision::TF32 && cpuinfo_has_x86_amx_fp16();
++#else
++    return at::globalContext().float32Precision(at::Float32Backend::MKLDNN, at::Float32Op::MATMUL) == at::Float32Precision::TF32 && cpuinfo_has_x86_avx512fp16();
++#endif
+ #else
+   return false;  // TF32 not supported on power system
+ #endif
+--- aten/src/ATen/native/mkldnn/Matmul.cpp.orig	2026-03-28 05:33:31.438352465 -0400
++++ aten/src/ATen/native/mkldnn/Matmul.cpp	2026-03-29 16:14:14.280680708 -0400
+@@ -117,8 +117,12 @@
+ 
+ static bool use_mkldnn_tf32_matmul() {
+ #if defined(__x86_64__) || defined(_M_X64)
++#if defined(_M_AMD64)
+     return cpuinfo_has_x86_amx_fp16() && at::globalContext().float32Precision(at::Float32Backend::MKLDNN, at::Float32Op::MATMUL) == at::Float32Precision::TF32;
+ #else
++    return cpuinfo_has_x86_avx512fp16() && at::globalContext().float32Precision(at::Float32Backend::MKLDNN, at::Float32Op::MATMUL) == at::Float32Precision::TF32;
++#endif
++#else
+     return false;  // TF32 not supported on power system
+ #endif
+ }
+--- aten/src/ATen/native/quantized/cpu/qconv.cpp.orig	2026-03-27 08:20:19.413434589 -0400
++++ aten/src/ATen/native/quantized/cpu/qconv.cpp	2026-03-29 15:55:25.382794370 -0400
+@@ -1625,8 +1625,10 @@
+     func_name, ": dilation should contain ", kSpatialDim, " elements for ",
+     kSpatialDim, "D convolution.");
+   bool is_fp8 = weight.scalar_type() == c10::ScalarType::Float8_e4m3fn;
+-#ifdef ONEDNN_FP8_QCONV_SUPPORTED
++#if defined (ONEDNN_FP8_QCONV_SUPPORTED) && defined(_M_AMD64)
+   if (is_fp8 && !cpuinfo_has_x86_amx_fp16()) {
++#elif defined (ONEDNN_FP8_QCONV_SUPPORTED) && !defined(_M_AMD64)
++  if (is_fp8 && !cpuinfo_has_x86_avx512fp16()) {
+ #else
+   if (is_fp8) {
+ #endif
+--- aten/src/ATen/native/quantized/cpu/qconv_prepack.cpp.orig	2026-03-27 08:20:19.413434589 -0400
++++ aten/src/ATen/native/quantized/cpu/qconv_prepack.cpp	2026-03-29 15:57:06.120360668 -0400
+@@ -539,8 +539,10 @@
+     dilation = quant_utils::MakeArgForConv1d(dilation, 1);
+     kSpatialDim += 1;
+   }
+-#ifdef ONEDNN_FP8_QCONV_SUPPORTED
++#if defined(ONEDNN_FP8_QCONV_SUPPORTED) && defined(_M_AMD64)
+   if (is_fp8 && !cpuinfo_has_x86_amx_fp16()) {
++#elif defined(ONEDNN_FP8_QCONV_SUPPORTED) && !defined(_M_AMD64)
++  if (is_fp8 && !cpuinfo_has_x86_avx512fp16()) {
+ #else
+   if (is_fp8) {
+ #endif
+--- aten/src/ATen/native/quantized/cpu/qlinear.cpp.orig	2026-03-27 08:20:19.413434589 -0400
++++ aten/src/ATen/native/quantized/cpu/qlinear.cpp	2026-03-29 15:58:36.381711419 -0400
+@@ -1129,8 +1129,10 @@
+   }
+ #if defined(__powerpc__)
+   if (is_fp8) {
+-#else
++#elif defined(__x86_64__) && defined(_M_AMD64)
+   if(is_fp8 && !cpuinfo_has_x86_amx_fp16()) {
++#elif defined(__x86_64__)
++  if(is_fp8 && !cpuinfo_has_x86_avx512fp16()) {
+ #endif
+     // Fall back to ref impl on old platforms because not supported
+     // Transpose weight to align with behavior in oneDNN
+--- aten/src/ATen/native/quantized/cpu/qlinear_prepack.cpp.orig	2026-03-27 08:20:19.413434589 -0400
++++ aten/src/ATen/native/quantized/cpu/qlinear_prepack.cpp	2026-03-29 15:59:31.374561048 -0400
+@@ -304,8 +304,10 @@
+   bool is_fp8 = weigh_dtype == at::kFloat8_e4m3fn;
+ #if defined(__powerpc__)
+   if (is_fp8){
+-#else
++#elif defined(__x86_64__) && defined(_M_AMD64)
+   if(is_fp8 && !cpuinfo_has_x86_amx_fp16()) {
++#elif defined(__x86_64__)
++  if(is_fp8 && !cpuinfo_has_x86_avx512fp16()) {
+ #endif
+     // oneDNN's fp8 requires AMX support
+     // If AMX is not available, fall back to reference implementation
+--- aten/src/ATen/native/quantized/cpu/qnnpack/CMakeLists.txt.orig	2026-03-28 05:33:31.441551073 -0400
++++ aten/src/ATen/native/quantized/cpu/qnnpack/CMakeLists.txt	2026-03-29 10:00:03.492137480 -0400
+@@ -4,7 +4,7 @@
+ # This source code is licensed under the BSD-style license found in the
+ # LICENSE file in the root directory of this source tree.
+ 
+-cmake_minimum_required(VERSION 3.5 FATAL_ERROR)
++cmake_minimum_required(VERSION 3.20 FATAL_ERROR)
+ 
+ include(GNUInstallDirs)
+ 
+@@ -20,12 +20,17 @@
+ # Enable runtime requantization.
+ add_definitions(-DPYTORCH_QNNPACK_RUNTIME_QUANTIZATION=1)
+ 
++message(STATUS "CMAKE_SYSTEM_PROCESSOR: ${CMAKE_SYSTEM_PROCESSOR}")
++message(STATUS "CMAKE_OSX_ARCHITECTURES: ${CMAKE_OSX_ARCHITECTURES}")
++
+ # ---[ Target processor
+ SET(PYTORCH_QNNPACK_TARGET_PROCESSOR "${CMAKE_SYSTEM_PROCESSOR}")
+ IF(CMAKE_SYSTEM_NAME STREQUAL "Darwin" AND CMAKE_OSX_ARCHITECTURES MATCHES "^(x86_64|arm64)$")
+   SET(PYTORCH_QNNPACK_TARGET_PROCESSOR "${CMAKE_OSX_ARCHITECTURES}")
+ ENDIF()
+ 
++message(STATUS "PYTORCH_QNNPACK_TARGET_PROCESSOR: ${PYTORCH_QNNPACK_TARGET_PROCESSOR}")
++
+ if(CMAKE_CXX_COMPILER_ID MATCHES "Clang" OR CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+   # TODO: See https://github.com/pytorch/pytorch/issues/56285
+   set_source_files_properties(src/operator-run.c PROPERTIES COMPILE_FLAGS -Wno-deprecated-declarations)
+--- aten/src/ATen/native/quantized/cpu/qnnpack/generate-wrapper.py.orig	2026-03-27 08:20:19.414967839 -0400
++++ aten/src/ATen/native/quantized/cpu/qnnpack/generate-wrapper.py	2026-03-29 10:00:03.492588568 -0400
+@@ -15,7 +15,7 @@
+         "x8lut/scalar.c",
+     ],
+     # AArch32/AArch64-specific uKernels
+-    "defined(__arm__) || defined(__aarch64__)": [
++    "defined(__arm__) || defined(__arm64__) || defined(__aarch64__)": [
+         "q8avgpool/mp8x9p8q-neon.c",
+         "q8avgpool/up8x9-neon.c",
+         "q8avgpool/up8xm-neon.c",
+--- benchmarks/static_runtime/CMakeLists.txt.orig	2026-03-27 08:20:19.447385639 -0400
++++ benchmarks/static_runtime/CMakeLists.txt	2026-03-29 10:00:03.492846920 -0400
+@@ -1,3 +1,18 @@
++if ("${CMAKE_LINKER_TYPE}" STREQUAL "BFD")
++  string(REPLACE "--whole-archive" "--as-needed" CMAKE_EXE_LINKER_FLAGS
++         "${CMAKE_EXE_LINKER_FLAGS}")
++  string(REPLACE "--no-whole-archive" "--as-needed" CMAKE_EXE_LINKER_FLAGS
++         "${CMAKE_EXE_LINKER_FLAGS}")
++  string(REPLACE "--whole-archive" "--as-needed" CMAKE_SHARED_LINKER_FLAGS
++         "${CMAKE_SHARED_LINKER_FLAGS}")
++  string(REPLACE "--no-whole-archive" "--as-needed" CMAKE_SHARED_LINKER_FLAGS
++         "${CMAKE_SHARED_LINKER_FLAGS}")
++  string(REPLACE "--whole-archive" "--as-needed" CMAKE_MODULE_LINKER_FLAGS
++         "${CMAKE_MODULE_LINKER_FLAGS}")
++  string(REPLACE "--no-whole-archive" "--as-needed" CMAKE_MODULE_LINKER_FLAGS
++         "${CMAKE_MODULE_LINKER_FLAGS}")
++endif()
++
+ list(APPEND STATIC_RUNTIME_BENCHMARK_SRCS ${CMAKE_CURRENT_SOURCE_DIR}/deep_wide_pt.cc)
+ list(APPEND STATIC_RUNTIME_BENCHMARK_SRCS ${CMAKE_CURRENT_SOURCE_DIR}/deep_wide_pt_bench.cc)
+ set(STATIC_RUNTIME_BENCHMARK_SRCS ${STATIC_RUNTIME_BENCHMARK_SRCS} PARENT_SCOPE)
+--- binaries/aot_model_compiler.cc.orig	2026-03-27 08:20:19.448713064 -0400
++++ binaries/aot_model_compiler.cc	2026-03-29 10:00:03.493066127 -0400
+@@ -82,7 +82,8 @@
+ 
+ } // namespace
+ 
+-int main(int argc, char** argv) {
++int main(int argc, char* argv[])
++{
+   c10::SetUsageMessage(
+       "Run NNC AOT compiler for pytorch model. Example usage:\n"
+       "build/bin/aot_model_compiler"
+@@ -96,9 +97,15 @@
+       " [--output_llvm=<llvm assembly output file path>]"
+       " [--output_model=<output model file path>]");
+ 
++  if (argc < 7) {
++    std::cerr << "Insufficient command-line flags!" << std::endl;
++    std::cerr << c10::UsageMessage() << std::endl;
++    return 1;
++  }
++
+   if (!c10::ParseCommandLineFlags(&argc, &argv)) {
+-    std::cerr << "Failed to parse command line flags!" << std::endl;
+-    std::cout << c10::UsageMessage() << std::endl;
++    std::cerr << "Failed to parse command-line flags!" << std::endl;
++    std::cerr << c10::UsageMessage() << std::endl;
+     return 1;
+   }
+ 
+--- binaries/compare_models_torch.cc.orig	2026-03-27 08:20:19.448713064 -0400
++++ binaries/compare_models_torch.cc	2026-03-29 10:00:03.493295232 -0400
+@@ -275,7 +275,8 @@
+   report_pass_rate(passed, FLAGS_iter);
+ }
+ 
+-int main(int argc, char** argv) {
++int main(int argc, char* argv[])
++{
+   c10::SetUsageMessage(
+       "Run accuracy comparison to a reference model for a pytorch model.\n"
+       "Example usage:\n"
+@@ -283,8 +284,16 @@
+       " --refmodel=<ref_model_file>"
+       " --model=<model_file>"
+       " --iter=20");
++
++  if (argc < 4) {
++    std::cerr << "Insufficient command-line flags!" << std::endl;
++    std::cerr << c10::UsageMessage() << std::endl;
++    return 1;
++  }
++
+   if (!c10::ParseCommandLineFlags(&argc, &argv)) {
+-    std::cerr << "Failed to parse command line flags!" << std::endl;
++    std::cerr << "Failed to parse command-line flags!" << std::endl;
++    std::cerr << c10::UsageMessage() << std::endl;
+     return 1;
+   }
+ 
+--- binaries/dump_operator_names.cc.orig	2026-03-27 08:20:19.448713064 -0400
++++ binaries/dump_operator_names.cc	2026-03-29 10:00:03.493523515 -0400
+@@ -56,7 +56,8 @@
+ C10_DEFINE_string(model, "", "The given torch script model.");
+ C10_DEFINE_string(output, "", "The output yaml file of operator list.");
+ 
+-int main(int argc, char** argv) {
++int main(int argc, char* argv[])
++{
+   c10::SetUsageMessage(
+     "Dump operators in a script module and its sub modules.\n"
+     "Example usage:\n"
+@@ -64,8 +65,15 @@
+     " --model=<model_file>"
+     " --output=<output.yaml>");
+ 
++  if (argc < 3) {
++    std::cerr << "Insufficient command-line flags!" << std::endl;
++    std::cerr << c10::UsageMessage() << std::endl;
++    return 1;
++  }
++
+   if (!c10::ParseCommandLineFlags(&argc, &argv)) {
+     std::cerr << "Failed to parse command line flags!" << std::endl;
++    std::cerr << c10::UsageMessage() << std::endl;
+     return 1;
+   }
+ 
+--- binaries/load_benchmark_torch.cc.orig	2026-03-27 08:20:19.448713064 -0400
++++ binaries/load_benchmark_torch.cc	2026-03-29 10:00:03.493719524 -0400
+@@ -38,15 +38,24 @@
+   true,
+   "Whether to print performance stats for AI-PEP.");
+ 
+-int main(int argc, char** argv) {
++int main(int argc, char* argv[])
++{
+   c10::SetUsageMessage(
+     "Run model load time benchmark for pytorch model.\n"
+     "Example usage:\n"
+     "./load_benchmark_torch"
+     " --model=<model_file>"
+     " --iter=20");
++
++  if (argc < 3) {
++    std::cerr << "Insufficient command-line flags!" << std::endl;
++    std::cerr << c10::UsageMessage() << std::endl;
++    return 1;
++  }
++
+   if (!c10::ParseCommandLineFlags(&argc, &argv)) {
+-    std::cerr << "Failed to parse command line flags!" << std::endl;
++    std::cerr << "Failed to parse command-line flags!" << std::endl;
++    std::cerr << c10::UsageMessage() << std::endl;
+     return 1;
+   }
+ 
+--- binaries/optimize_for_mobile.cc.orig	2026-03-27 08:20:19.448713064 -0400
++++ binaries/optimize_for_mobile.cc	2026-03-29 10:00:03.493919133 -0400
+@@ -32,7 +32,8 @@
+ C10_DEFINE_string(backend, "", "The backend to be optimized");
+ C10_DEFINE_string(preserved_methods, "", "Methods to be preserved")
+ 
+-int main(int argc, char** argv) {
++int main(int argc, char* argv[])
++{
+   c10::SetUsageMessage(
+     "\nRun optimization pass for pytorch model. Example usage:\n"
+     "./optimize_for_mobile"
+@@ -42,9 +43,15 @@
+     " [--preserved_methods=<method_names>]"
+   );
+ 
++  if (argc < 2) {
++    std::cerr << "Insufficient command-line flags!" << std::endl;
++    std::cerr << c10::UsageMessage() << std::endl;
++    return 1;
++  }
++
+   if (!c10::ParseCommandLineFlags(&argc, &argv)) {
+-    std::cerr << "Failed to parse command line flags!" << std::endl;
+-    std::cout << c10::UsageMessage() << std::endl;
++    std::cerr << "Failed to parse command-line flags!" << std::endl;
++    std::cerr << c10::UsageMessage() << std::endl;
+     return 1;
+   }
+ 
+--- binaries/record_function_benchmark.cc.orig	2026-03-27 08:20:19.448713064 -0400
++++ binaries/record_function_benchmark.cc	2026-03-29 10:00:03.494110290 -0400
+@@ -79,10 +79,11 @@
+             << " us." << std::endl;
+ }
+ 
+-int main(int argc, char** argv) {
++int main(int argc, char* argv[])
++{
+   if (!c10::ParseCommandLineFlags(&argc, &argv)) {
+-    std::cout << "Failed to parse command line flags" << std::endl;
+-    return -1;
++    std::cerr << "Failed to parse command line flags" << std::endl;
++    return 1;
+   }
+ 
+   at::enableRecordFunction();
+--- binaries/speed_benchmark_torch.cc.orig	2026-03-27 08:20:19.448713064 -0400
++++ binaries/speed_benchmark_torch.cc	2026-03-29 10:00:03.494318571 -0400
+@@ -197,7 +197,7 @@
+           const c10::List<at::Tensor> input_as_list = input.toTensorList();
+           c10::List<at::Tensor> input_vk_list;
+           input_vk_list.reserve(input_as_list.size());
+-          for (int i=0; i < input_as_list.size(); ++i) {
++          for (size_t i = 0; i < input_as_list.size(); ++i) {
+             const at::Tensor element = input_as_list.get(i);
+             input_vk_list.emplace_back(at::rand(element.sizes()).vulkan());
+           }
+@@ -234,7 +234,8 @@
+ 
+ } // namespace
+ 
+-int main(int argc, char** argv) {
++int main(int argc, char* argv[])
++{
+   c10::SetUsageMessage(
+     "Run speed benchmark for pytorch model.\n"
+     "Example usage:\n"
+@@ -243,8 +244,16 @@
+     " --use_bundled_input=0"
+     " --warmup=5"
+     " --iter=20");
++
++  if (argc < 5) {
++    std::cerr << "Insufficient command-line flags!" << std::endl;
++    std::cerr << c10::UsageMessage() << std::endl;
++    return 1;
++  }
++
+   if (!c10::ParseCommandLineFlags(&argc, &argv)) {
+-    std::cerr << "Failed to parse command line flags!" << std::endl;
++    std::cerr << "Failed to parse command-line flags!" << std::endl;
++    std::cerr << c10::UsageMessage() << std::endl;
+     return 1;
+   }
+ 
+--- c10/CMakeLists.txt.orig	2026-03-28 05:33:31.445352277 -0400
++++ c10/CMakeLists.txt	2026-03-29 10:00:03.494577124 -0400
+@@ -1,9 +1,23 @@
+ cmake_minimum_required(VERSION 3.27 FATAL_ERROR)
+ project(c10 CXX)
+ 
+-set(CMAKE_CXX_STANDARD 17 CACHE STRING "The C++ standard whose features are requested to build this target.")
++set(CMAKE_C_STANDARD 11)
++set(CMAKE_C_EXTENSIONS ON)
++set(CMAKE_CXX_STANDARD 17)
++set(CMAKE_CXX_EXTENSIONS ON)
+ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
+ 
++set(WERROR False)
++
++if (APPLE OR ${CMAKE_SYSTEM_NAME} STREQUAL "Darwin")
++  set(USE_CUDA False)
++else()
++  set(USE_CUDA True)
++endif()
++
++set(USE_ROCM False)
++set(C10_BUILD_SHARED_LIBS True)
++
+ # Main build file for the C10 library.
+ #
+ # Note that the C10 library should maintain minimal dependencies - especially,
+@@ -21,7 +35,11 @@
+ set(C10_USE_GFLAGS ${USE_GFLAGS})  # also used in torch/headeronly
+ set(C10_USE_GLOG ${USE_GLOG})  # also used in torch/headeronly
+ set(C10_BUILD_SHARED_LIBS ${BUILD_SHARED_LIBS})  # also used in torch/headeronly
+-set(C10_USE_NUMA ${USE_NUMA})  # also used in torch/headeronly
++if (LINUX)
++  set(C10_USE_NUMA True)
++elseif (APPLE)
++  set(C10_USE_NUMA False)
++endif()
+ set(C10_USE_MSVC_STATIC_RUNTIME ${CAFFE2_USE_MSVC_STATIC_RUNTIME})  # also used in torch/headeronly
+ set(C10_USE_ROCM_KERNEL_ASSERT ${USE_ROCM_KERNEL_ASSERT})  # also used in torch/headeronly
+ 
+@@ -51,12 +69,16 @@
+     set_target_properties(c10 PROPERTIES
+         VERSION ${TORCH_VERSION} SOVERSION ${TORCH_SOVERSION})
+   endif()
++
++  if (${CMAKE_CXX_COMPILER_ID} MATCHES "Clang")
++    string(REPLACE "-fcolor-diagnostics" "" CMAKE_C_FLAGS ${CMAKE_C_FLAGS})
++    string(REPLACE "-fcolor-diagnostics" "" CMAKE_CXX_FLAGS ${CMAKE_CXX_FLAGS})
++    string(APPEND CMAKE_C_FLAGS " -fno-color-diagnostics")
++    string(APPEND CMAKE_CXX_FLAGS " -fno-color-diagnostics")
++  endif()
++
+   # If building shared library, set dllimport/dllexport proper.
+   target_compile_options(c10 PRIVATE "-DC10_BUILD_MAIN_LIB")
+-  # Enable hidden visibility if compiler supports it.
+-  if(${COMPILER_SUPPORTS_HIDDEN_VISIBILITY})
+-    target_compile_options(c10 PRIVATE "-fvisibility=hidden")
+-  endif()
+ 
+   option(C10_USE_IWYU "Use include-what-you-use to clean up header inclusion" OFF)
+   if(C10_USE_IWYU)
+@@ -77,11 +99,6 @@
+     endif()
+   endif()
+ 
+-  if(WERROR)
+-    target_compile_options_if_supported(c10 PRIVATE "-Werror=sign-compare")
+-    target_compile_options_if_supported(c10 PRIVATE "-Werror=shadow")
+-  endif()
+-
+   # ---[ Dependency of c10
+   if(C10_USE_GFLAGS)
+     target_link_libraries(c10 PUBLIC gflags)
+--- c10/cuda/CMakeLists.txt.orig	2026-03-27 08:20:19.452086392 -0400
++++ c10/cuda/CMakeLists.txt	2026-03-29 10:00:03.494774500 -0400
+@@ -63,10 +63,6 @@
+   set(CUDA_LINK_LIBRARIES_KEYWORD)
+   # If building shared library, set dllimport/dllexport proper.
+   target_compile_options(c10_cuda PRIVATE "-DC10_CUDA_BUILD_MAIN_LIB")
+-  # Enable hidden visibility if compiler supports it.
+-  if(${COMPILER_SUPPORTS_HIDDEN_VISIBILITY})
+-    target_compile_options(c10_cuda PRIVATE "-fvisibility=hidden")
+-  endif()
+ 
+   # ---[ Dependency of c10_cuda
+   target_link_libraries(c10_cuda PUBLIC ${C10_LIB} torch::cudart)
+--- c10/hip/CMakeLists.txt.orig	2026-03-27 08:20:19.453321735 -0400
++++ c10/hip/CMakeLists.txt	2026-03-29 10:00:03.494971387 -0400
+@@ -43,10 +43,6 @@
+ 
+   # If building shared library, set dllimport/dllexport proper.
+   target_compile_options(c10_hip PRIVATE "-DC10_CUDA_BUILD_MAIN_LIB")
+-  # Enable hidden visibility if compiler supports it.
+-  if(${COMPILER_SUPPORTS_HIDDEN_VISIBILITY})
+-    target_compile_options(c10_hip PRIVATE "-fvisibility=hidden")
+-  endif()
+ 
+   # ---[ Dependency of c10_hip
+   target_link_libraries(c10_hip PUBLIC ${C10_LIB} hip::amdhip64)
+--- c10/test/CMakeLists.txt.orig	2026-03-28 05:33:31.446352250 -0400
++++ c10/test/CMakeLists.txt	2026-03-29 10:00:03.495150912 -0400
+@@ -1,6 +1,7 @@
+ # ---[ Test binaries.
+ 
+ file(GLOB_RECURSE C10_ALL_TEST_FILES *_test.cpp)
++
+ if(BUILD_TEST)
+   foreach(test_src ${C10_ALL_TEST_FILES})
+     get_filename_component(test_file_name ${test_src} NAME_WE)
+@@ -9,6 +10,14 @@
+     if(NOT MSVC)
+       target_compile_options(${test_name} PRIVATE -Wno-unused-variable)
+     endif()
++
++    if (${CMAKE_CXX_COMPILER_ID} MATCHES "Clang")
++      string(REPLACE "-fcolor-diagnostics" "" CMAKE_C_FLAGS ${CMAKE_C_FLAGS})
++      string(REPLACE "-fcolor-diagnostics" "" CMAKE_CXX_FLAGS ${CMAKE_CXX_FLAGS})
++      string(APPEND CMAKE_C_FLAGS " -fno-color-diagnostics")
++      string(APPEND CMAKE_CXX_FLAGS " -fno-color-diagnostics")
++    endif()
++
+     target_link_libraries(${test_name} ${C10_LIB} gmock gtest gtest_main)
+     add_test(NAME ${test_name} COMMAND $<TARGET_FILE:${test_name}>)
+     if(INSTALL_TEST)
+--- caffe2/CMakeLists.txt.orig	2026-03-28 05:33:31.446352250 -0400
++++ caffe2/CMakeLists.txt	2026-04-01 12:58:21.441326589 -0400
+@@ -8,7 +8,7 @@
+ 
+ # Debug messages - if you want to get a list of source files and examine
+ # target information, enable the following by -DPRINT_CMAKE_DEBUG_INFO=ON.
+-set(PRINT_CMAKE_DEBUG_INFO FALSE CACHE BOOL "print cmake debug information")
++set(PRINT_CMAKE_DEBUG_INFO TRUE CACHE BOOL "print cmake debug information")
+ if(PRINT_CMAKE_DEBUG_INFO)
+   include(../cmake/DebugHelper.cmake)
+ endif()
+@@ -564,6 +564,10 @@
+ #   append_filelist("libtorch_nativert_cuda_sources" Caffe2_HIP_SRCS)
+ # endif()
+ 
++if (LINUX AND USE_CUDA)
++  add_compile_options("-I${CUDA_TOOLKIT_TARGET_INCLUDE}")
++endif()
++
+ if(USE_CUDA)
+   list(APPEND Caffe2_GPU_CU_SRCS ${Caffe2_GPU_HIP_JIT_FUSERS_SRCS})
+   add_library(caffe2_nvrtc SHARED ${ATen_NVRTC_STUB_SRCS})
+@@ -811,6 +815,7 @@
+ 
+ if(NOT BUILD_LIBTORCHLESS)
+ add_library(torch_cpu ${Caffe2_CPU_SRCS})
++
+ if(HAVE_SOVERSION)
+   set_target_properties(torch_cpu PROPERTIES
+       VERSION ${TORCH_VERSION} SOVERSION ${TORCH_SOVERSION})
+@@ -824,6 +829,7 @@
+     target_compile_options_if_supported(torch_cuda "-Wmissing-prototypes")
+     target_compile_options_if_supported(torch_cuda "-Werror=missing-prototypes")
+   endif()
++
+   get_target_property(TORCH_CPU_SOURCES torch_cpu SOURCES)
+   foreach(generated_file IN LISTS GENERATED_CXX_TORCH)
+     set_source_files_properties(${generated_file} PROPERTIES COMPILE_OPTIONS "-Wno-missing-prototypes;-Wno-error=missing-prototypes")
+@@ -841,6 +847,7 @@
+     endif()
+   endforeach()
+ endif()
++
+ if(USE_MPS)
+   if(CAN_COMPILE_METAL)
+     add_dependencies(torch_cpu metallibs)
+@@ -876,6 +883,11 @@
+ 
+ if(USE_MPS OR USE_PYTORCH_METAL)
+   enable_language(OBJC OBJCXX)
++  set(CMAKE_OBJC_COMPILER ${CMAKE_C_COMPILER})
++  set(CMAKE_OBJCXX_COMPILER ${CMAKE_CXX_COMPILER})
++  set(CMAKE_OBJC_FLAGS "${CMAKE_C_FLAGS} -fuse-ld=lld")
++  set(CMAKE_OBJCXX_FLAGS "${CMAKE_CXX_FLAGS} -fuse-ld=lld")
++  set(CMAKE_LINKER_TYPE LLD)
+ endif()
+ 
+ if(USE_PRECOMPILED_HEADERS)
+@@ -913,6 +925,11 @@
+   target_link_libraries(torch_cpu PRIVATE ${LLVM_LINK_LIBS})
+ endif(USE_LLVM AND LLVM_FOUND)
+ 
++if (USE_CUDA)
++  target_link_libraries(torch_cpu PUBLIC ${CMAKE_BINARY_DIR}/lib/libgloo.so)
++  target_link_libraries(torch_cpu PUBLIC ${CMAKE_BINARY_DIR}/lib/libgloo_cuda.so)
++endif()
++
+ # This is required for older versions of CMake, which don't allow
+ # specifying add_library() without a list of source files
+ set(DUMMY_EMPTY_FILE ${CMAKE_BINARY_DIR}/empty.cpp)
+@@ -1001,6 +1018,8 @@
+   # Compile with NVSHMEM
+   # Default value of `USE_NVSHMEM` is set in CMakeLists.txt under root, to ON.
+   if(USE_NVSHMEM)
++    find_package(NVSHMEM REQUIRED)
++
+     message(STATUS "NVSHMEM_HOME set to:  '$ENV{NVSHMEM_HOME}'")
+     message(STATUS "NVSHMEM wheel installed at:  '${NVSHMEM_PY_DIR}'")
+     # Search order:
+@@ -1010,29 +1029,31 @@
+     # location, e.g.
+     # `/path/to/conda/lib/python3.10/site-packages/nvidia/nvshmem`,
+     # 3. Let CMake find it in the default system paths, e.g. /usr/local.
+-    find_library(NVSHMEM_HOST_LIB
++    if (NOT NVSHMEM_FOUND)
+       # In pip install case, the lib suffix is `.so.3` instead of `.so`
++      find_library(NVSHMEM_HOST_LIB
+       NAMES nvshmem_host libnvshmem_host.so.3 NAMES_PER_DIR
+-      HINTS $ENV{NVSHMEM_HOME} ${NVSHMEM_PY_DIR}
+-      PATH_SUFFIXES lib lib64 cuda/lib cuda/lib64 lib/x64
++                   HINTS $ENV{NVSHMEM_HOME} ${NVSHMEM_PY_DIR} /usr/lib64/nvshmem/12
++                   PATH_SUFFIXES /usr/lib64/nvshmem/12 lib lib64 cuda/lib cuda/lib64 lib/x64
+       DOC "The location of NVSHMEM host library.")
+-    find_library(NVSHMEM_DEVICE_LIB
+       # Device lib is a `.a` file
++      find_library(NVSHMEM_DEVICE_LIB
+       NAMES nvshmem_device
+-      HINTS $ENV{NVSHMEM_HOME} ${NVSHMEM_PY_DIR}
+-      PATH_SUFFIXES lib lib64 cuda/lib cuda/lib64 lib/x64
++                   HINTS $ENV{NVSHMEM_HOME} ${NVSHMEM_PY_DIR} /usr/lib64/nvshmem/12
++                   PATH_SUFFIXES /usr/lib64/nvshmem/12 lib lib64 cuda/lib cuda/lib64 lib/x64
+       DOC "The location of NVSHMEM device library.")
+     find_path(NVSHMEM_INCLUDE_DIR
+       NAMES nvshmem.h
+-      HINTS $ENV{NVSHMEM_HOME}/include ${NVSHMEM_PY_DIR}/include
++                HINTS $ENV{NVSHMEM_HOME}/include /usr/include/nvshmem_12 ${NVSHMEM_PY_DIR}/include
+       DOC "The location of NVSHMEM headers.")
+-    message(STATUS "NVSHMEM_HOST_LIB:  '${NVSHMEM_HOST_LIB}'")
+-    message(STATUS "NVSHMEM_DEVICE_LIB:  '${NVSHMEM_DEVICE_LIB}'")
+-    message(STATUS "NVSHMEM_INCLUDE_DIR:  '${NVSHMEM_INCLUDE_DIR}'")
++      message(STATUS "NVSHMEM_HOST_LIB:  ${NVSHMEM_HOST_LIB}")
++      message(STATUS "NVSHMEM_DEVICE_LIB:  ${NVSHMEM_DEVICE_LIB}")
++      message(STATUS "NVSHMEM_INCLUDE_DIR:  ${NVSHMEM_INCLUDE_DIR}")
++    endif()
+   endif()
+ 
+   # If NVSHMEM_LIBRARY is found, we build torch_cuda with NVSHMEM support.
+-  if(NVSHMEM_HOST_LIB AND NVSHMEM_DEVICE_LIB AND NVSHMEM_INCLUDE_DIR)
++  if(NVSHMEM_FOUND AND NVSHMEM_HOST_LIB AND NVSHMEM_DEVICE_LIB AND NVSHMEM_INCLUDE_DIR)
+     message(STATUS "NVSHMEM found, building with NVSHMEM support")
+     include_directories(${NVSHMEM_INCLUDE_DIR})
+ 
+@@ -1552,11 +1573,37 @@
+ 
+ target_link_libraries(torch_cpu PUBLIC c10)
+ target_link_libraries(torch_cpu PUBLIC ${Caffe2_PUBLIC_DEPENDENCY_LIBS})
++
++if (APPLE AND ${CMAKE_SYSTEM_NAME} STREQUAL "Darwin")
++  find_package(OpenBLAS)
++  if (NOT BLAS_FOUND)
++    message(FATAL_ERROR "Couldn't find OpenBLAS.")
++  endif()
++
++  message(STATUS "caffe2: OpenBLAS Includes: ${OpenBLAS_INCLUDE_DIR}")
++  message(STATUS "caffe2: OpenBLAS Library: ${OpenBLAS_LIB}")
++  target_link_libraries(torch_cpu PUBLIC ${OpenBLAS_LIB})
++endif()
++
++if (Linux)
++  find_package(OpenBLAS)
++  if (NOT BLAS_FOUND)
++    message(FATAL_ERROR "Couldn't find OpenBLAS.")
++  endif()
++
++  message(STATUS "caffe2: OpenBLAS Includes: ${OpenBLAS_INCLUDE_DIR}")
++  message(STATUS "caffe2: OpenBLAS Library: ${OpenBLAS_LIB}")
++  target_link_libraries(torch_cpu PUBLIC ${OpenBLAS_LIB})
++endif()
++
++target_link_libraries(torch_cpu PRIVATE uv)
+ target_link_libraries(torch_cpu PRIVATE ${Caffe2_DEPENDENCY_LIBS})
+ target_link_libraries(torch_cpu PRIVATE ${Caffe2_DEPENDENCY_WHOLE_LINK_LIBS})
++
+ if(USE_MPI)
+   target_link_libraries(torch_cpu PRIVATE MPI::MPI_CXX)
+ endif()
++
+ target_include_directories(torch_cpu INTERFACE $<INSTALL_INTERFACE:include>)
+ target_include_directories(torch_cpu PRIVATE ${Caffe2_CPU_INCLUDE})
+ target_include_directories(torch_cpu SYSTEM PRIVATE "${Caffe2_DEPENDENCY_INCLUDE}")
+@@ -1614,6 +1661,8 @@
+ 
+ if(USE_CUDA)
+   target_link_libraries(torch PUBLIC torch_cuda_library)
++  target_link_libraries(torch_cpu PUBLIC ${CMAKE_BINARY_DIR}/lib/libgloo.so)
++  target_link_libraries(torch_cpu PUBLIC ${CMAKE_BINARY_DIR}/lib/libgloo_cuda.so)
+ elseif(USE_ROCM)
+   target_link_libraries(torch PUBLIC torch_hip_library)
+ endif()
+--- cmake/Codegen.cmake.orig	2026-03-28 05:33:31.446352250 -0400
++++ cmake/Codegen.cmake	2026-03-29 10:00:03.495912145 -0400
+@@ -37,7 +37,7 @@
+ 
+ # -- [ Determine commit hash
+ execute_process(
+-    COMMAND "${Python_EXECUTABLE}" -c "from tools.generate_torch_version import get_sha;print(get_sha('.'), end='')"
++    COMMAND "${Python3_EXECUTABLE}" -c "from tools.generate_torch_version import get_sha;print(get_sha('.'), end='')"
+     OUTPUT_VARIABLE COMMIT_SHA
+     WORKING_DIRECTORY ${CMAKE_CURRENT_LIST_DIR}/..
+ )
+@@ -198,7 +198,7 @@
+     file(GLOB_RECURSE all_unboxing_script "${CMAKE_CURRENT_LIST_DIR}/../tools/jit/*.py")
+     list(APPEND CUSTOM_BUILD_FLAGS --skip_dispatcher_op_registration)
+     set(GEN_UNBOXING_COMMAND
+-        "${Python_EXECUTABLE}" -m tools.jit.gen_unboxing
++        "${Python3_EXECUTABLE}" -m tools.jit.gen_unboxing
+         --source-path ${CMAKE_CURRENT_LIST_DIR}/../aten/src/ATen
+         --install_dir ${CMAKE_BINARY_DIR}/aten/src/ATen
+         )
+@@ -242,7 +242,7 @@
+   endif()
+ 
+   set(GEN_COMMAND
+-      "${Python_EXECUTABLE}" -m torchgen.gen
++      "${Python3_EXECUTABLE}" -m torchgen.gen
+       --source-path ${CMAKE_CURRENT_LIST_DIR}/../aten/src/ATen
+       --install_dir ${CMAKE_BINARY_DIR}/aten/src/ATen
+       ${GEN_PER_OPERATOR_FLAG}
+@@ -476,7 +476,7 @@
+       ${PROJECT_SOURCE_DIR}/build_variables.bzl
+       ${PROJECT_BINARY_DIR}/caffe2/build_variables.bzl)
+   execute_process(
+-    COMMAND "${Python_EXECUTABLE}" -c
++    COMMAND "${Python3_EXECUTABLE}" -c
+             "exec(open('${PROJECT_SOURCE_DIR}/build_variables.bzl').read());print(';'.join(['${_rootdir}' + x for x in ${name}]))"
+     WORKING_DIRECTORY "${_rootdir}"
+     RESULT_VARIABLE _retval
+--- cmake/Dependencies.cmake.orig	2026-03-28 05:33:31.447352223 -0400
++++ cmake/Dependencies.cmake	2026-03-29 12:59:43.336750181 -0400
+@@ -594,10 +594,15 @@
+   include_directories(SYSTEM ${XNNPACK_INCLUDE_DIR})
+   list(APPEND Caffe2_DEPENDENCY_LIBS XNNPACK microkernels-prod)
+ elseif(NOT TARGET XNNPACK AND USE_SYSTEM_XNNPACK)
++  message(STATUS "Using System XNNPACK. Searching for XNNPACK.")
+   add_library(XNNPACK SHARED IMPORTED)
+   add_library(microkernels-prod SHARED IMPORTED)
+   find_library(XNNPACK_LIBRARY XNNPACK)
+   find_library(microkernels-prod_LIBRARY microkernels-prod)
++
++  message(STATUS "XNNPACK_LIBRARY: ${XNNPACK_LIBRARY}")
++  message(STATUS "microkernels-prod_LIBRARY: ${microkernels-prod_LIBRARY}")
++
+   set_property(TARGET XNNPACK PROPERTY IMPORTED_LOCATION "${XNNPACK_LIBRARY}")
+   set_property(TARGET microkernels-prod PROPERTY IMPORTED_LOCATION "${microkernels-prod_LIBRARY}")
+   if(NOT XNNPACK_LIBRARY OR NOT microkernels-prod_LIBRARY)
+@@ -713,7 +718,7 @@
+ endif()
+ 
+ if(USE_OPENCL)
+-  message(INFO "USING OPENCL")
++  message(STATUS "USING OPENCL")
+   find_package(OpenCL REQUIRED)
+   include_directories(SYSTEM ${OpenCL_INCLUDE_DIRS})
+   list(APPEND Caffe2_DEPENDENCY_LIBS ${OpenCL_LIBRARIES})
+@@ -1342,18 +1347,34 @@
+     endif()
+     list(APPEND Caffe2_DEPENDENCY_WHOLE_LINK_LIBS onnx_library)
+   else()
+-    add_library(onnx SHARED IMPORTED)
++    include(ONNXConfig)
++    find_package(Protobuf REQUIRED)
++    find_package(ONNX REQUIRED)
++    if (NOT ONNX_FOUND)
++      message(FATAL_ERROR "USE_SYSTEM_ONNX is set but ONNX was not found.")
++    endif()
++    message(STATUS "ONNX_INCLUDE_DIR: ${ONNX_INCLUDE_DIR}")
++    message(STATUS "ONNX_LIBRARY_DIR: ${ONNX_LIBRARY_DIR}")
+     find_library(ONNX_LIBRARY onnx)
++    message(STATUS "ONNX_LIBRARY: ${ONNX_LIBRARY}")
+     if(NOT ONNX_LIBRARY)
+       message(FATAL_ERROR "Cannot find onnx")
+     endif()
+-    set_property(TARGET onnx PROPERTY IMPORTED_LOCATION ${ONNX_LIBRARY})
+-    add_library(onnx_proto SHARED IMPORTED)
++    if (APPLE AND ${CMAKE_SYSTEM_NAME} STREQUAL "Darwin")
++      add_library(onnx SHARED IMPORTED)
++    endif()
++    # set_property(TARGET onnx::onnx PROPERTY IMPORTED_LOCATION ${ONNX_LIBRARY})
++
+     find_library(ONNX_PROTO_LIBRARY onnx_proto)
++    message(STATUS "ONNX_PROTO_LIBRARY: ${ONNX_PROTO_LIBRARY}")
+     if(NOT ONNX_PROTO_LIBRARY)
+-      message(FATAL_ERROR "Cannot find onnx")
++      message(FATAL_ERROR "Cannot find onnx_proto")
+     endif()
+-    set_property(TARGET onnx_proto PROPERTY IMPORTED_LOCATION ${ONNX_PROTO_LIBRARY})
++    if (APPLE AND ${CMAKE_SYSTEM_NAME} STREQUAL "Darwin")
++      add_library(onnx_proto SHARED IMPORTED)
++    endif()
++    # set_property(TARGET onnx::onnx_proto PROPERTY IMPORTED_LOCATION ${ONNX_PROTO_LIBRARY})
++
+     message("-- Found onnx: ${ONNX_LIBRARY} ${ONNX_PROTO_LIBRARY}")
+     list(APPEND Caffe2_DEPENDENCY_LIBS onnx_proto onnx)
+   endif()
+--- CMakeLists.txt.orig	2026-03-28 05:33:31.428352734 -0400
++++ CMakeLists.txt	2026-03-29 13:29:23.870825785 -0400
+@@ -26,6 +26,7 @@
+ 
+ # ---[ Project and semantic versioning.
+ project(Torch CXX C)
++include(CheckIncludeFileCXX)
+ 
+ if(${CMAKE_SYSTEM_NAME} STREQUAL "Linux")
+   set(LINUX TRUE)
+@@ -33,24 +34,56 @@
+   set(LINUX FALSE)
+ endif()
+ 
+-set(CMAKE_INSTALL_MESSAGE NEVER)
++set(CMAKE_REQUIRED_QUIET OFF)
++
++include(FindPackageHandleStandardArgs)
++
++set(CMAKE_C_STANDARD 11)
++set(CMAKE_C_EXTENSIONS ON)
++set(CMAKE_CXX_STANDARD 17)
++set(CMAKE_CXX_EXTENSIONS ON)
++set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
++set(CMAKE_VERBOSE_MAKEFILE ON)
++
++add_compile_options(
++"$<$<COMPILE_LANGUAGE:C>:-Wall;-Wextra;-std=gnu11;-fPIC;-ftree-vectorize>"
++)
++add_compile_options(
++"$<$<COMPILE_LANGUAGE:CXX>:-Wall;-Wextra;-std=gnu++17;-fPIC;-ftree-vectorize>"
++)
++
++add_definitions("-DNDEBUG")
++add_definitions("-D_GNU_SOURCE")
++
++if (LINUX)
++  add_definitions("-D_GNU_SOURCE -D_XOPEN_SOURCE=700")
++  add_definitions("-DCUTLASS_ENABLE_TENSOR_CORE_MMA=1")
++  add_definitions("-DCUTLASS_ENABLE_SM90_EXTENDED_MMA_SHAPES=1")
++  add_definitions("-DCUTE_SM90_EXTENDED_MMA_SHAPES_ENABLED")
++elseif (APPLE)
++  add_definitions("-D_DARWIN_C_SOURCE")
++endif()
++
++message(STATUS "Compiling PyTorch on ${CMAKE_HOST_SYSTEM_PROCESSOR}")
++
++if (LINUX AND ${CMAKE_HOST_SYSTEM_PROCESSOR} STREQUAL "x86_64")
++  if ((${CMAKE_CXX_COMPILER_ID} STREQUAL "GNU") OR
++      (${CMAKE_CXX_COMPILER_ID} MATCHES "Clang"))
++    add_compile_options("-msse2")
++  endif()
++endif()
+ 
+ # check and set CMAKE_CXX_STANDARD
+ string(FIND "${CMAKE_CXX_FLAGS}" "-std=c++" env_cxx_standard)
+ if(env_cxx_standard GREATER -1)
+-  message(
+-    WARNING
++  message(WARNING
+       "C++ standard version definition detected in environment variable."
+-      "PyTorch requires -std=c++17. Please remove -std=c++ settings in your environment."
+-  )
++      "PyTorch requires -std=c++17. Please remove -std=c++ settings in your environment.")
+ endif()
+-set(CMAKE_CXX_STANDARD
+-    17
+-    CACHE STRING
++
++  set(CMAKE_CXX_STANDARD 17 CACHE STRING
+           "The C++ standard whose features are requested to build this target.")
+-set(CMAKE_C_STANDARD
+-    17
+-    CACHE STRING
++  set(CMAKE_C_STANDARD 17 CACHE STRING
+           "The C standard whose features are requested to build this target.")
+ 
+ # ---[ Utils
+@@ -58,8 +91,7 @@
+ 
+ # --- [ Check that minimal gcc version is 9.3+
+ if(CMAKE_COMPILER_IS_GNUCXX AND CMAKE_CXX_COMPILER_VERSION VERSION_LESS 9.3)
+-  message(
+-    FATAL_ERROR
++  message(FATAL_ERROR
+       "GCC-9.3 or newer is required to compile PyTorch, but found ${CMAKE_CXX_COMPILER_VERSION}"
+   )
+ endif()
+@@ -74,7 +106,6 @@
+   set(CXX_STANDARD_REQUIRED ON)
+ endif()
+ 
+-set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
+ set(CMAKE_LINK_WHAT_YOU_USE TRUE)
+ 
+ # One variable that determines whether the current cmake process is being run
+@@ -185,27 +216,51 @@
+ 
+ # For non-supported platforms, turn USE_DISTRIBUTED off by default. It is not
+ # tested and likely won't work without additional changes.
+-if(NOT LINUX AND NOT WIN32)
+-  set(USE_DISTRIBUTED
+-      OFF
+-      CACHE STRING "Use distributed")
++if (NOT LINUX AND NOT WIN32 AND NOT APPLE)
++  set(USE_DISTRIBUTED OFF CACHE BOOL "Use distributed")
++endif()
++
+   # On macOS, if USE_DISTRIBUTED is enabled (specified by the user), then make
+   # Gloo build with the libuv transport.
+-  if(APPLE AND USE_DISTRIBUTED)
+-    set(USE_LIBUV
+-        ON
+-        CACHE STRING "")
++if (LINUX OR APPLE AND USE_DISTRIBUTED)
++  set(USE_LIBUV ON CACHE BOOL "USE_LIBUV" FORCE)
++endif()
++
++find_package(Python3 COMPONENTS Interpreter Development)
++
++if (NOT DEFINED Python3_EXECUTABLE)
++  find_package(Python3 COMPONENTS Interpreter Development)
++  if (NOT Python3_FOUND)
++    set(Python3_EXECUTABLE "python3")
++    message(WARNING "Found the Python3 Interpreter but not the Development module.")
+   endif()
+ endif()
+ 
++message(STATUS "Python3_EXECUTABLE: ${Python3_EXECUTABLE}")
++message(STATUS "Python3_INCLUDE_DIRS: ${Python3_INCLUDE_DIRS}")
++message(STATUS "Python3_LIBRARIES: ${Python3_LIBRARIES}")
++message(STATUS "Python3_LIBRARY: ${Python3_LIBRARY}")
++message(STATUS "Python3_SITELIB: ${Python3_SITELIB}")
++
++if (Python3_FOUND)
++  include_directories(${Python3_INCLUDE_DIRS})
++  string(REPLACE "/usr/local/lib" "/usr/lib64" Python3_SITELIB ${Python3_SITELIB})
++endif()
++
++message(STATUS "Python3_SITELIB: ${Python3_SITELIB}")
++
++set(PYTHON_EXECUTABLE ${Python3_EXECUTABLE} CACHE STRING "python3" FORCE)
++set(PYTHON_INCLUDE_DIRS ${Python3_INCLUDE_DIRS} CACHE STRING "python3-includes" FORCE)
++set(PYTHON_LIBRARY ${Python3_LIBRARIES} CACHE STRING "python3-library" FORCE)
++
+ # ---[ Options. Note to developers: if you add an option below, make sure you
+ # also add it to cmake/Summary.cmake so that the summary prints out the option
+ # values.
+ include(CMakeDependentOption)
+ option(ATEN_NO_TEST "Do not build ATen test binaries" OFF)
+-option(BUILD_BINARY "Build C++ binaries" OFF)
++option(BUILD_BINARY "Build C++ binaries" ON)
+ option(BUILD_CUSTOM_PROTOBUF
+-       "Build and use Caffe2's own protobuf under third_party" ON)
++       "Build and use Caffe2's own protobuf under third_party" OFF)
+ option(BUILD_PYTHON "Build Python binaries" ON)
+ option(BUILD_LITE_INTERPRETER "Master flag to build Lite Interpreter" OFF)
+ option(BUILD_SHARED_LIBS "Build libcaffe2.so" ON)
+@@ -256,13 +311,24 @@
+ cmake_dependent_option(USE_ROCM_CK_GEMM "Use ROCm Composable Kernel for GEMMs" ON "USE_ROCM;NOT WIN32" OFF)
+ option(USE_ROCM_CK_SDPA "Use ROCm Composable Kernel for SDPA" OFF)
+ option(CAFFE2_STATIC_LINK_CUDA "Statically link CUDA libraries" OFF)
+-cmake_dependent_option(USE_CUDNN "Use cuDNN" ON "USE_CUDA" OFF)
++if (APPLE)
++  cmake_dependent_option(USE_CUDNN "Use cuDNN" OFF "USE_CUDA" OFF)
++else()
++  cmake_dependent_option(USE_CUDNN "Use cuDNN" ON "USE_CUDA" ON)
++endif()
+ cmake_dependent_option(USE_STATIC_CUDNN "Use cuDNN static libraries" OFF
+                        "USE_CUDNN" OFF)
+-cmake_dependent_option(USE_CUSPARSELT "Use cuSPARSELt" ON "USE_CUDA" OFF)
+-cmake_dependent_option(USE_CUDSS "Use cuDSS" ON "USE_CUDA" OFF)
++
++if (APPLE)
++  cmake_dependent_option(USE_CUSPARSELT "Use cuSPARSELt" OFF "USE_CUDA" OFF)
++  cmake_dependent_option(USE_CUDSS "Use cuDSS" OFF "USE_CUDA" OFF)
++else()
++  cmake_dependent_option(USE_CUSPARSELT "Use cuSPARSELt" ON "USE_CUDA" ON)
++  cmake_dependent_option(USE_CUDSS "Use cuDSS" ON "USE_CUDA" ON)
++endif()
++
+ # USE_ROCM is guarded against in Dependencies.cmake because USE_ROCM is not properly defined here
+-cmake_dependent_option(USE_CUFILE "Use cuFile" ON "USE_CUDA AND NOT WIN32" OFF)
++cmake_dependent_option(USE_CUFILE "Use cuFile" ON "USE_CUDA AND NOT WIN32" ON)
+ option(USE_FBGEMM "Use FBGEMM (quantized 8-bit server operators)" ON)
+ option(USE_KINETO "Use Kineto profiling library" ON)
+ option(USE_CUPTI_SO "Use CUPTI as a shared library" ON)
+@@ -293,8 +359,8 @@
+ cmake_dependent_option(USE_NVRTC "Use NVRTC. Only available if USE_CUDA is on."
+                        OFF "USE_CUDA" OFF)
+ option(USE_NUMPY "Use NumPy" ON)
+-option(USE_OBSERVERS "Use observers module." OFF)
+-option(USE_OPENCL "Use OpenCL" OFF)
++option(USE_OBSERVERS "Use observers module." ON)
++option(USE_OPENCL "Use OpenCL" ON)
+ option(USE_OPENMP "Use OpenMP for parallel code" ON)
+ option(USE_PRECOMPILED_HEADERS "Use pre-compiled headers to accelerate build."
+        OFF)
+@@ -351,9 +417,10 @@
+ cmake_dependent_option(
+     USE_GLOO "Use Gloo. Only available if USE_DISTRIBUTED is on." ON
+     "USE_DISTRIBUTED" OFF)
+-cmake_dependent_option(
+-  USE_GLOO_WITH_OPENSSL "Use Gloo with OpenSSL. Only available if USE_GLOO is on." OFF
+-    "USE_GLOO AND LINUX AND NOT INTERN_BUILD_MOBILE" OFF)
++cmake_dependent_option(USE_GLOO_WITH_OPENSSL
++                       "Use Gloo with OpenSSL. Only available if USE_GLOO is on."
++                       ON
++                       "USE_GLOO AND LINUX AND NOT INTERN_BUILD_MOBILE" ON)
+ cmake_dependent_option(
+   USE_GLOO_IBVERBS "Use Gloo with ibverbs backend. Only available if USE_GLOO is on." OFF
+     "USE_GLOO AND LINUX AND NOT INTERN_BUILD_MOBILE" OFF)
+@@ -388,7 +455,7 @@
+   "NOT INTERN_BUILD_MOBILE" OFF)
+ cmake_dependent_option(BUILD_FUNCTORCH "Build Functorch" ON "BUILD_PYTHON" OFF)
+ cmake_dependent_option(BUILD_BUNDLE_PTXAS "Bundle PTX into torch/bin folder"
+-                       OFF "USE_CUDA" OFF)
++                       ON "USE_CUDA" ON)
+ cmake_dependent_option(USE_KLEIDIAI "Use KleidiAI for the ARM CPU & AARCH64 architecture." ON
+                         "CPU_AARCH64" OFF)
+ # prioritized text linker, ON by default for AArch64+Linux, option visible to all AArch64, x86 and ppc64le.
+@@ -418,6 +485,17 @@
+   # set(USE_MIMALLOC_ON_MKL ON)
+ endif()
+ 
++message(STATUS "BUILD_LIBTORCHLESS: ${BUILD_LIBTORCHLESS}")
++
++# OpenMP on MacOS is in /usr/local
++if (APPLE AND ${CMAKE_SYSTEM_NAME} STREQUAL "Darwin")
++  add_compile_options("-I/usr/local/include")
++endif()
++
++if (LINUX AND USE_CUDA)
++  add_compile_options("-I${CUDA_TOOLKIT_TARGET_INCLUDE}")
++endif()
++
+ if(USE_CCACHE)
+   find_program(CCACHE_PROGRAM ccache)
+   if(CCACHE_PROGRAM)
+@@ -479,12 +557,12 @@
+ # USE_SYSTEM_LIBS is a shortcut variable to toggle all the # USE_SYSTEM_*
+ # variables on. Individual USE_SYSTEM_* variables can be toggled with
+ # USE_SYSTEM_LIBS being "OFF".
+-option(USE_SYSTEM_LIBS "Use all available system-provided libraries." OFF)
+-option(USE_SYSTEM_CPUINFO "Use system-provided cpuinfo." OFF)
++option(USE_SYSTEM_LIBS "Use all available system-provided libraries." ON)
++option(USE_SYSTEM_CPUINFO "Use system-provided cpuinfo." ON)
+ option(USE_SYSTEM_SLEEF "Use system-provided sleef." OFF)
+ option(USE_SYSTEM_GLOO "Use system-provided gloo." OFF)
+ option(USE_SYSTEM_FP16 "Use system-provided fp16." OFF)
+-option(USE_SYSTEM_PYBIND11 "Use system-provided PyBind11." OFF)
++option(USE_SYSTEM_PYBIND11 "Use system-provided PyBind11." ON)
+ option(USE_SYSTEM_PTHREADPOOL "Use system-provided pthreadpool." OFF)
+ option(USE_SYSTEM_PSIMD "Use system-provided psimd." OFF)
+ option(USE_SYSTEM_FXDIV "Use system-provided fxdiv." OFF)
+@@ -493,25 +571,91 @@
+ option(USE_SYSTEM_XNNPACK "Use system-provided xnnpack." OFF)
+ option(USE_SYSTEM_NVTX "Use system-provided nvtx." OFF)
+ option(USE_GOLD_LINKER "Use ld.gold to link" OFF)
++
+ if(USE_SYSTEM_LIBS)
+-  set(USE_SYSTEM_CPUINFO ON)
+-  set(USE_SYSTEM_SLEEF ON)
+-  set(USE_SYSTEM_GLOO ON)
+-  set(BUILD_CUSTOM_PROTOBUF OFF)
+-  set(USE_SYSTEM_EIGEN_INSTALL ON)
+-  set(USE_SYSTEM_FP16 ON)
+-  set(USE_SYSTEM_PTHREADPOOL ON)
+-  set(USE_SYSTEM_PSIMD ON)
+-  set(USE_SYSTEM_FXDIV ON)
+-  set(USE_SYSTEM_BENCHMARK ON)
+-  set(USE_SYSTEM_ONNX ON)
+-  set(USE_SYSTEM_XNNPACK ON)
+-  set(USE_SYSTEM_PYBIND11 ON)
++  if (LINUX)
++    set(USE_SYSTEM_CPUINFO ON CACHE BOOL "USE_SYSTEM_CPUINFO" FORCE)
++  elseif (APPLE)
++    set(USE_SYSTEM_CPUINFO OFF CACHE BOOL "USE_SYSTEM_CPUINFO" FORCE)
++  endif()
++  if (LINUX)
++    set(USE_SYSTEM_SLEEF ON CACHE BOOL "USE_SYSTEM_SLEEF" FORCE)
++  elseif(APPLE)
++    set(USE_SYSTEM_SLEEF ON CACHE BOOL "USE_SYSTEM_SLEEF" FORCE)
++  else()
++    set(USE_SYSTEM_SLEEF OFF CACHE BOOL "USE_SYSTEM_SLEEF" FORCE)
++  endif()
++  set(USE_SYSTEM_GLOO OFF CACHE BOOL "USE_SYSTEM_GLOO" FORCE)
++  set(BUILD_CUSTOM_PROTOBUF OFF CACHE BOOL "BUILD_CUSTOM_PROTOBUF" FORCE)
++  if (LINUX)
++    set(USE_SYSTEM_EIGEN_INSTALL ON CACHE BOOL "USE_SYSTEM_EIGEN_INSTALL" FORCE)
++  else()
++    set(USE_SYSTEM_EIGEN_INSTALL OFF CACHE BOOL "USE_SYSTEM_EIGEN_INSTALL" FORCE)
++  endif()
++  if (LINUX)
++    set(USE_SYSTEM_FP16 ON CACHE BOOL "USE_SYSTEM_FP16" FORCE)
++  else()
++    set(USE_SYSTEM_FP16 OFF CACHE BOOL "USE_SYSTEM_FP16" FORCE)
++  endif()
++  if (LINUX)
++    set(USE_SYSTEM_PTHREADPOOL ON CACHE BOOL "USE_SYSTEM_PTHREADPOOL" FORCE)
++  else()
++    set(USE_SYSTEM_PTHREADPOOL OFF CACHE BOOL "USE_SYSTEM_PTHREADPOOL" FORCE)
++  endif()
++  if (LINUX)
++    set(USE_SYSTEM_PSIMD ON CACHE BOOL "USE_SYSTEM_PSIMD" FORCE)
++  else()
++    set(USE_SYSTEM_PSIMD OFF CACHE BOOL "USE_SYSTEM_PSIMD" FORCE)
++  endif()
++  if (LINUX)
++    set(USE_SYSTEM_FXDIV ON CACHE BOOL "USE_SYSTEM_FXDIV" FORCE)
++  else()
++    set(USE_SYSTEM_FXDIV OFF CACHE BOOL "USE_SYSTEM_FXDIV" FORCE)
++  endif()
++  set(USE_SYSTEM_BENCHMARK OFF CACHE BOOL "USE_SYSTEM_BENCHMARK" FORCE)
++  if (LINUX)
++    set(USE_SYSTEM_ONNX ON CACHE BOOL "USE_SYSTEM_ONNX" FORCE)
++  elseif(APPLE)
++    set(USE_SYSTEM_ONNX ON CACHE BOOL "USE_SYSTEM_ONNX" FORCE)
++  endif()
++  set(USE_SYSTEM_XNNPACK OFF CACHE BOOL "USE_SYSTEM_XNNPACK" FORCE)
++  set(USE_SYSTEM_PYBIND11 ON CACHE BOOL "USE_SYSTEM_PYBIND11" FORCE)
+   if(USE_NCCL)
+-    set(USE_SYSTEM_NCCL ON)
++    set(USE_SYSTEM_NCCL ON CACHE BOOL "USE_SYSTEM_NCCL" FORCE)
+   endif()
+-  set(USE_SYSTEM_NVTX ON)
++  if (LINUX)
++    set(USE_SYSTEM_NVTX ON CACHE BOOL "USE_SYSTEM_NVTX" FORCE)
++  else()
++    set(USE_SYSTEM_NVTX OFF CACHE BOOL "USE_SYSTEM_NVTX" FORCE)
++  endif()
++endif()
++
++if (NOT ${CMAKE_C_FLAGS} STREQUAL "")
++  set(CMAKE_C_FLAGS ${CMAKE_C_FLAGS} CACHE STRING "CMAKE_C_FLAGS" FORCE)
+ endif()
++if (NOT ${CMAKE_CXX_FLAGS} STREQUAL "")
++  set(CMAKE_CXX_FLAGS ${CMAKE_CXX_FLAGS} CACHE STRING "CMAKE_CXX_FLAGS" FORCE)
++endif()
++
++message(STATUS "")
++message(STATUS "********** Options Summary **********")
++message(STATUS "USE_SYSTEM_CPUINFO:           ${USE_SYSTEM_CPUINFO}")
++message(STATUS "USE_SYSTEM_SLEEF:             ${USE_SYSTEM_SLEEF}")
++message(STATUS "USE_SYSTEM_GLOO:              ${USE_SYSTEM_GLOO}")
++message(STATUS "BUILD_CUSTOM_PROTOBUF:        ${BUILD_CUSTOM_PROTOBUF}")
++message(STATUS "USE_SYSTEM_EIGEN_INSTALL:     ${USE_SYSTEM_EIGEN_INSTALL}")
++message(STATUS "USE_SYSTEM_FP16:              ${USE_SYSTEM_FP16}")
++message(STATUS "USE_SYSTEM_PTHREADPOOL:       ${USE_SYSTEM_PTHREADPOOL}")
++message(STATUS "USE_SYSTEM_PSIMD:             ${USE_SYSTEM_PSIMD}")
++message(STATUS "USE_SYSTEM_FXDIV:             ${USE_SYSTEM_FXDIV}")
++message(STATUS "USE_SYSTEM_BENCHMARK:         ${USE_SYSTEM_BENCHMARK}")
++message(STATUS "USE_SYSTEM_ONNX:              ${USE_SYSTEM_ONNX}")
++message(STATUS "USE_SYSTEM_XNNPACK:           ${USE_SYSTEM_XNNPACK}")
++message(STATUS "USE_SYSTEM_PYBIND11:          ${USE_SYSTEM_PYBIND11}")
++message(STATUS "USE_SYSTEM_NCCL:              ${USE_SYSTEM_NCCL}")
++message(STATUS "USE_SYSTEM_NVTX:              ${USE_SYSTEM_NVTX}")
++message(STATUS "******** End Options Summary ********")
++message(STATUS "")
+ 
+ # /Z7 override option When generating debug symbols, CMake default to use the
+ # flag /Zi. However, it is not compatible with sccache. So we rewrite it off.
+@@ -576,6 +720,26 @@
+   endif()
+ endif()
+ 
++if (LINUX)
++  if (USE_SYSTEM_ONNX)
++    if (NOT DEFINED ONNX_CMAKE_CONFIG)
++      message(FATAL_ERROR
++              "USE_SYSTEM_ONNX is set but the location of the ONNX CMake Config is not.")
++    endif()
++    set(CMAKE_MODULE_PATH ${CMAKE_MODULE_PATH} "${ONNX_CMAKE_CONFIG}")
++    include(ONNXConfig)
++  endif()
++elseif (APPLE AND ${CMAKE_SYSTEM_NAME} STREQUAL "Darwin")
++  if (USE_SYSTEM_ONNX)
++    if (NOT DEFINED ONNX_CMAKE_CONFIG)
++      message(FATAL_ERROR
++              "USE_SYSTEM_ONNX is set but the location of the ONNX CMake Config is not.")
++    endif()
++    set(CMAKE_MODULE_PATH ${CMAKE_MODULE_PATH} "${ONNX_CMAKE_CONFIG}")
++    include(ONNXConfig)
++  endif()
++endif()
++
+ if(MSVC)
+   # MSVC by default does not apply the correct __cplusplus version as specified
+   # by the C++ standard because MSVC is not a completely compliant
+@@ -751,7 +915,7 @@
+   set(LINKER_SCRIPT_FILE_OUT "${CMAKE_SOURCE_DIR}/cmake/linker_script.ld")
+ 
+   execute_process(
+-    COMMAND ${Python_EXECUTABLE}
++    COMMAND ${Python3_EXECUTABLE}
+             ${CMAKE_SOURCE_DIR}/tools/setup_helpers/generate_linker_script.py
+             --filein "${LINKER_SCRIPT_FILE_IN}"
+             --fout  "${LINKER_SCRIPT_FILE_OUT}"
+@@ -855,14 +1019,15 @@
+ # Set default build type
+ if(NOT CMAKE_BUILD_TYPE)
+   message(STATUS "Build type not set - defaulting to Release")
+-  set(CMAKE_BUILD_TYPE
+-      "Release"
+-      CACHE
+-        STRING
++  set(CMAKE_BUILD_TYPE "Release" CACHE STRING
+         "Choose the type of build from: Debug Release RelWithDebInfo MinSizeRel Coverage."
+         FORCE)
+ endif()
+ 
++if ("${CMAKE_BUILD_TYPE}" STREQUAL "Release")
++  add_definitions(-DNDEBUG)
++endif()
++
+ # The below means we are cross compiling for arm64 or x86_64 on MacOSX
+ if(NOT IOS
+    AND CMAKE_SYSTEM_NAME STREQUAL "Darwin"
+@@ -1009,21 +1174,6 @@
+   string(APPEND CMAKE_CXX_FLAGS " -DUSE_PYTORCH_QNNPACK")
+ endif()
+ 
+-# Enable sleef on macOS with Apple silicon by default
+-if((${CMAKE_SYSTEM_NAME} STREQUAL "Darwin") AND ("${CMAKE_SYSTEM_PROCESSOR}" STREQUAL "arm64"))
+-  message(STATUS "Running on macOS with Apple silicon")
+-  string(APPEND CMAKE_CXX_FLAGS " -DAT_BUILD_ARM_VEC256_WITH_SLEEF")
+-  add_definitions(-DAT_BUILD_ARM_VEC256_WITH_SLEEF)
+-endif()
+-
+-# Enable sleef on Arm(R) architecture by default (except Android)
+-if((NOT ${CMAKE_SYSTEM_NAME} STREQUAL "Android")
+-  AND("${CMAKE_SYSTEM_PROCESSOR}" MATCHES "aarch64"))
+-  string(APPEND CMAKE_CXX_FLAGS " -DAT_BUILD_ARM_VEC256_WITH_SLEEF")
+-  add_definitions(-DAT_BUILD_ARM_VEC256_WITH_SLEEF)
+-endif()
+-
+-
+ if(USE_XNNPACK)
+   string(APPEND CMAKE_CXX_FLAGS " -DUSE_XNNPACK")
+ endif()
+@@ -1131,20 +1281,13 @@
+ 
+   # Use ld.gold if available, fall back to ld.bfd (the default ld) if not
+   if(USE_GOLD_LINKER)
+-    if(USE_DISTRIBUTED AND USE_MPI)
+-      # Same issue as here with default MPI on Ubuntu
+-      # https://bugs.launchpad.net/ubuntu/+source/deal.ii/+bug/1841577
+-      message(WARNING "Refusing to use gold when USE_MPI=1")
+-    else()
+       execute_process(
+         COMMAND "${CMAKE_C_COMPILER}" -fuse-ld=gold -Wl,--version
+         ERROR_QUIET
+         OUTPUT_VARIABLE LD_VERSION)
+       if(NOT "${LD_VERSION}" MATCHES "GNU gold")
+-        message(
+-          WARNING
+-            "USE_GOLD_LINKER was set but ld.gold isn't available, turning it off"
+-        )
++      message(WARNING
++              "USE_GOLD_LINKER was set but ld.gold isn't available, turning it off")
+         set(USE_GOLD_LINKER OFF)
+       else()
+         message(STATUS "ld.gold is available, using it to link")
+@@ -1155,6 +1298,30 @@
+             "${CMAKE_MODULE_LINKER_FLAGS} -fuse-ld=gold")
+       endif()
+     endif()
++
++  if (LINUX AND ("${CMAKE_CXX_COMPILER_ID}" STREQUAL "GNU" OR
++                 "${CMAKE_CXX_COMPILER_ID}" STREQUAL "Clang"))
++    string(APPEND CMAKE_C_FLAGS " -mcmodel=large -fPIC")
++    string(APPEND CMAKE_CXX_FLAGS " -mcmodel=large -fPIC")
++    string(APPEND CMAKE_C_FLAGS_RELEASE " -mcmodel=large -fPIC")
++    string(APPEND CMAKE_CXX_FLAGS_RELEASE " -mcmodel=large -fPIC")
++    string(APPEND CMAKE_C_FLAGS_DEBUG " -mcmodel=large -fPIC")
++    string(APPEND CMAKE_CXX_FLAGS_DEBUG " -mcmodel=large -fPIC")
++    if ("${CMAKE_LINKER_TYPE}" STREQUAL "LLD" OR
++        "${CMAKE_LINKER_TYPE}" STREQUAL "BFD")
++      set(CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} -Wl,--no-relax")
++      set(CMAKE_SHARED_LINKER_FLAGS "${CMAKE_SHARED_LINKER_FLAGS} -Wl,--no-relax")
++      set(CMAKE_MODULE_LINKER_FLAGS "${CMAKE_MODULE_LINKER_FLAGS} -Wl,--no-relax")
++    endif()
++  endif()
++
++  if (LINUX AND ("${CMAKE_CXX_COMPILER_ID}" STREQUAL "GNU"))
++    string(APPEND CMAKE_C_FLAGS " -pthread -fopenmp")
++    string(APPEND CMAKE_CXX_FLAGS " -pthread -fopenmp")
++  endif()
++
++  if ("${CMAKE_CXX_COMPILER_ID}" STREQUAL "Clang")
++    string(APPEND CMAKE_CXX_FLAGS " -Wno-vla-cxx-extension")
+   endif()
+ 
+   append_cxx_flag_if_supported("-Wno-error=old-style-cast" CMAKE_CXX_FLAGS)
+@@ -1240,11 +1407,18 @@
+ endif()
+ 
+ if(APPLE)
++  set(CMAKE_OBJC_COMPILER ${CMAKE_C_COMPILER})
++  set(CMAKE_OBJCXX_COMPILER ${CMAKE_CXX_COMPILER})
++  set(CMAKE_LINKER_TYPE LLD)
+   if(USE_MPS)
++    string(APPEND CMAKE_OBJC_FLAGS " -fuse-ld=lld")
++    string(APPEND CMAKE_OBJC_FLAGS " -fno-color-diagnostics")
++    string(APPEND CMAKE_OBJC_FLAGS " -DUSE_MPS -fno-objc-arc")
++    string(APPEND CMAKE_OBJCXX_FLAGS " -fuse-ld=lld")
++    string(APPEND CMAKE_OBJCXX_FLAGS " -fno-color-diagnostics")
+     string(APPEND CMAKE_OBJCXX_FLAGS " -DUSE_MPS -fno-objc-arc")
+     string(APPEND CMAKE_CXX_FLAGS " -DUSE_MPS")
+-    string(
+-      APPEND
++    string(APPEND
+       CMAKE_SHARED_LINKER_FLAGS
+       " -weak_framework Foundation -weak_framework MetalPerformanceShaders -weak_framework MetalPerformanceShadersGraph -weak_framework Metal -weak_framework IOKit"
+     )
+@@ -1309,6 +1483,8 @@
+ add_subdirectory(torch/headeronly)  # headeronly headers
+ add_subdirectory(c10)
+ add_subdirectory(caffe2)
++# add_subdirectory(third_party/cutlass)
++# include_directories(third_party/cutlass/include)
+ 
+ # ---[ CMake related files Uninstall option.
+ if(NOT TARGET caffe2_uninstall)
+@@ -1338,6 +1514,17 @@
+ 
+ endif()
+ 
++if (USE_CUDA)
++  enable_language(CUDA)
++  set(CUDA_VERBOSE_BUILD ON)
++  set(CMAKE_CUDA_FLAGS "${CMAKE_CUDA_FLAGS} -Wno-deprecated-gpu-targets")
++  set(CMAKE_CUDA_FLAGS "${CMAKE_CUDA_FLAGS} -allow-unsupported-compiler")
++  set(CUTLASS_CUDA_NVCC_FLAGS "${CUTLASS_CUDA_NVCC_FLAGS} -Wno-deprecated-gpu-targets")
++  set(CUTLASS_CUDA_NVCC_FLAGS "${CUTLASS_CUDA_NVCC_FLAGS} -allow-unsupported-compiler")
++  set(CUDA_NVCC_FLAGS "${CUDA_NVCC_FLAGS} -Wno-deprecated-gpu-targets")
++  set(CUDA_NVCC_FLAGS "${CUDA_NVCC_FLAGS} -allow-unsupported-compiler")
++endif()
++
+ # Note(jiayq): when building static libraries, all PRIVATE dependencies will
+ # also become interface libraries, and as a result if there are any dependency
+ # libraries that are not exported, the following install export script will
+@@ -1383,6 +1570,15 @@
+     FILES ${PROJECT_SOURCE_DIR}/cmake/Modules/FindSYCLToolkit.cmake
+     DESTINATION share/cmake/Caffe2/
+     COMPONENT dev)
++  install(
++    FILES ${PROJECT_SOURCE_DIR}/cmake/Modules/FindOpenBLAS.cmake
++    DESTINATION share/cmake/Caffe2/
++    COMPONENT dev)
++  install(
++    FILES ${PROJECT_SOURCE_DIR}/cmake/Modules/FindNVTX3.cmake
++    DESTINATION share/cmake/Caffe2/
++    COMPONENT dev)
++
+   if(NOT BUILD_LIBTORCHLESS)
+     install(
+       EXPORT Caffe2Targets
+--- cmake/Metal.cmake.orig	2026-03-27 08:20:19.460909501 -0400
++++ cmake/Metal.cmake	2026-03-29 10:00:03.497045497 -0400
+@@ -2,6 +2,8 @@
+     return()
+ endif()
+ 
++cmake_policy(SET CMP0153 OLD)
++
+ set(METAL_CFLAGS -Wall -Wextra -fno-fast-math)
+ if(WERROR)
+     string(APPEND METAL_CFLAGS -Werror)
+--- cmake/MiscCheck.cmake.orig	2026-03-27 08:20:19.460909501 -0400
++++ cmake/MiscCheck.cmake	2026-03-29 10:00:03.497137293 -0400
+@@ -13,14 +13,6 @@
+   endif()
+ endif()
+ 
+-# ---[ Checks if compiler supports -fvisibility=hidden
+-check_cxx_compiler_flag("-fvisibility=hidden" COMPILER_SUPPORTS_HIDDEN_VISIBILITY)
+-check_cxx_compiler_flag("-fvisibility-inlines-hidden" COMPILER_SUPPORTS_HIDDEN_INLINE_VISIBILITY)
+-if(${COMPILER_SUPPORTS_HIDDEN_INLINE_VISIBILITY})
+-  set(CAFFE2_VISIBILITY_FLAG "-fvisibility-inlines-hidden")
+-  set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} ${CAFFE2_VISIBILITY_FLAG}")
+-endif()
+-
+ # ---[ Checks if linker supports -rdynamic. `-rdynamic` tells linker
+ # -to add all (including unused) symbols into the dynamic symbol
+ # -table. We need this to get symbols when generating backtrace at
+@@ -43,13 +35,18 @@
+ 
+ # ---[ Check if the compiler has SVE support.
+ find_package(ARM) # checks SVE
++
+ if(CXX_SVE_FOUND)
+   message(STATUS "Compiler supports SVE extension. Will build perfkernels.")
+   # Also see CMakeLists.txt under caffe2/perfkernels.
+   add_compile_definitions(CAFFE2_PERF_WITH_SVE=1)
+ else()
++  if (APPLE)
++    message(STATUS "Building on MacOS ARM64. Will not build perfkernels.")
++  else()
+   message(STATUS "Compiler does not support SVE extension. Will not build perfkernels.")
+ endif()
++endif()
+ 
+ if(IOS AND (${IOS_ARCH} MATCHES "armv7*"))
+   add_definitions("-mfpu=neon-fp16")
+--- cmake/Modules_CUDA_fix/upstream/FindCUDA/select_compute_arch.cmake.orig	2026-03-28 05:33:31.447352223 -0400
++++ cmake/Modules_CUDA_fix/upstream/FindCUDA/select_compute_arch.cmake	2026-03-29 10:00:03.497246745 -0400
+@@ -19,8 +19,10 @@
+ 
+ if(CMAKE_CUDA_COMPILER_LOADED) # CUDA as a language
+   if(CMAKE_CUDA_COMPILER_ID STREQUAL "NVIDIA"
+-      AND CMAKE_CUDA_COMPILER_VERSION MATCHES "^([0-9]+\\.[0-9]+)")
++      AND CMAKE_CUDA_COMPILER_VERSION MATCHES "^([0-9]+\\.[0-9]+)"
++      OR CMAKE_CUDA_COMPILER_VERSION MATCHES "^([0-9]+\\.[0-9]+\\.[0-9]+)")
+     set(CUDA_VERSION "${CMAKE_MATCH_1}")
++    message(STATUS "CUDA_VERSION set to ${CUDA_VERSION}")
+   endif()
+ endif()
+ 
+@@ -35,6 +37,8 @@
+ # This list is used to filter CUDA archs when autodetecting
+ set(CUDA_ALL_GPU_ARCHITECTURES "3.5" "5.0")
+ 
++message(STATUS "Detected CUDA_VERSION: ${CUDA_VERSION}")
++
+ if(CUDA_VERSION VERSION_GREATER "10.5")
+   list(APPEND CUDA_KNOWN_GPU_ARCHITECTURES "Ampere")
+   list(APPEND CUDA_COMMON_GPU_ARCHITECTURES "8.0")
+@@ -141,7 +145,14 @@
+       string(REPLACE "2.1" "2.1(2.0)" compute_capabilities "${compute_capabilities}")
+       set(CUDA_GPU_DETECT_OUTPUT ${compute_capabilities}
+         CACHE INTERNAL "Returned GPU architectures from detect_gpus tool" FORCE)
++      message(STATUS "Detected compute capabilities: ${CUDA_GPU_DETECT_OUTPUT}")
++    endif()
+     endif()
++
++  message(STATUS "Detected compute capabilities: ${CUDA_GPU_DETECT_OUTPUT}")
++
++  if (NOT CUDA_GPU_DETECT_OUTPUT)
++    set(CUDA_GPU_DETECT_OUTPUT "7.5;8.0;8.6;8.6+PTX;8.9;8.9+PTX;9.0;9.0a;10.0;10.0a;10.1;10.1a;10.5;12.0;12.0a")
+   endif()
+ 
+   if(NOT CUDA_GPU_DETECT_OUTPUT)
+--- cmake/Modules/FindARM.cmake.orig	2026-03-28 05:33:31.447352223 -0400
++++ cmake/Modules/FindARM.cmake	2026-03-29 10:00:03.497347950 -0400
+@@ -1,7 +1,9 @@
+ # Check if the processor is an ARM and if Neon instruction are available on the machine where
+ # the project is compiled.
+ 
+-IF(CMAKE_SYSTEM_NAME MATCHES "Linux")
++EXECUTE_PROCESS(COMMAND uname -m COMMAND tr -d '\n' OUTPUT_VARIABLE SYSTEM_ISA)
++
++IF(CMAKE_SYSTEM_NAME MATCHES "Linux" AND NOT ${SYSTEM_ISA} STREQUAL "x86_64")
+    EXECUTE_PROCESS(COMMAND cat /proc/cpuinfo OUTPUT_VARIABLE CPUINFO)
+ 
+    #neon instruction can be found on the majority part of modern ARM processor
+@@ -76,7 +78,7 @@
+    set(CORTEXA8_FOUND   false CACHE BOOL "OMAP3 not available on host")
+    set(CORTEXA9_FOUND   false CACHE BOOL "OMAP4 not available on host")
+    set(NEON_FOUND   false CACHE BOOL "NEON not available on host")
+-ENDIF(CMAKE_SYSTEM_NAME MATCHES "Linux")
++ENDIF(CMAKE_SYSTEM_NAME MATCHES "Linux" AND NOT ${SYSTEM_ISA} STREQUAL "x86_64")
+ 
+ if(NOT NEON_FOUND)
+       MESSAGE(STATUS "Could not find hardware support for NEON on this machine.")
+--- cmake/Modules/FindAVX.cmake.orig	2026-03-27 08:20:19.461079853 -0400
++++ cmake/Modules/FindAVX.cmake	2026-03-29 10:00:03.497443760 -0400
+@@ -1,6 +1,11 @@
+-INCLUDE(CheckCSourceRuns)
+-INCLUDE(CheckCSourceCompiles)
+-INCLUDE(CheckCXXSourceRuns)
++set(CMAKE_C_STANDARD 11)
++set(CMAKE_C_EXTENSIONS ON)
++set(CMAKE_CXX_STANDARD 17)
++set(CMAKE_CXX_EXTENSIONS ON)
++
++include(CheckCSourceCompiles)
++include(CheckCSourceRuns)
++include(CheckCXXSourceRuns)
+ 
+ SET(AVX_CODE "
+   #include <immintrin.h>
+@@ -49,6 +54,7 @@
+   SET(__FLAG_I 1)
+   SET(CMAKE_REQUIRED_FLAGS_SAVE ${CMAKE_REQUIRED_FLAGS})
+   FOREACH(__FLAG ${flags})
++    message(STATUS "FindAVX: Checking flag ${__FLAG} - ${__FLAG_I} ...")
+     IF(NOT ${lang}_${type}_FOUND)
+       SET(CMAKE_REQUIRED_FLAGS ${__FLAG})
+       IF(lang STREQUAL "CXX")
+@@ -74,10 +80,11 @@
+ 
+ ENDMACRO()
+ 
+-CHECK_SSE(C "AVX" " ;-mavx;/arch:AVX")
+-CHECK_SSE(C "AVX2" " ;-mavx2 -mfma -mf16c;/arch:AVX2")
+-CHECK_SSE(C "AVX512" " ;-mavx512f -mavx512dq -mavx512vl -mavx512bw -mfma;/arch:AVX512")
++CHECK_SSE(C "AVX" "-mavx;/arch:AVX")
++CHECK_SSE(C "AVX2" "-mavx2 -mfma -mf16c;/arch:AVX2")
++CHECK_SSE(C "AVX512" "-mavx512f -mavx512dq -mavx512vl -mavx512bw -mfma;/arch:AVX512")
+ 
+ CHECK_SSE(CXX "AVX" " ;-mavx;/arch:AVX")
+ CHECK_SSE(CXX "AVX2" " ;-mavx2 -mfma -mf16c;/arch:AVX2")
+ CHECK_SSE(CXX "AVX512" " ;-mavx512f -mavx512dq -mavx512vl -mavx512bw -mfma;/arch:AVX512")
++
+--- cmake/Modules/FindMKLDNN.cmake.orig	2026-03-27 08:20:19.461079853 -0400
++++ cmake/Modules/FindMKLDNN.cmake	2026-03-29 10:00:03.497536138 -0400
+@@ -16,8 +16,15 @@
+   SET(MKLDNN_LIBRARIES)
+   SET(MKLDNN_INCLUDE_DIR)
+ 
+-  SET(IDEEP_ROOT "${PROJECT_SOURCE_DIR}/third_party/ideep")
+-  SET(MKLDNN_ROOT "${PROJECT_SOURCE_DIR}/third_party/ideep/mkl-dnn")
++  message(STATUS "CMAKE_SOURCE_DIR: ${CMAKE_SOURCE_DIR}")
++
++  SET(IDEEP_ROOT "${CMAKE_SOURCE_DIR}/third_party/ideep")
++  SET(MKLDNN_ROOT "${CMAKE_SOURCE_DIR}/third_party/ideep/mkl-dnn")
++  set(IDEEP_BINARY_ROOT "${CMAKE_BINARY_DIR}/third_party/ideep")
++  set(MKLDNN_BINARY_ROOT "${CMAKE_BINARY_DIR}/third_party/ideep/mkl-dnn")
++
++  message(STATUS "IDEEP_ROOT: ${IDEEP_ROOT}")
++  message(STATUS "MKLDNN_ROOT: ${MKLDNN_ROOT}")
+ 
+   if(USE_XPU) # Build oneDNN GPU library
+     if(WIN32)
+@@ -28,7 +35,7 @@
+     elseif(LINUX)
+       # Linux
+       # g++ is soft linked to /usr/bin/cxx, oneDNN would not treat it as an absolute path
+-      set(DNNL_HOST_COMPILER "g++")
++      set(DNNL_HOST_COMPILER "/usr/bin/g++")
+       set(SYCL_CXX_DRIVER "icpx")
+       set(DNNL_LIB_NAME "libdnnl.a")
+     else()
+@@ -93,7 +100,7 @@
+     ENDIF()
+   ENDIF(EXISTS "${MKLDNN_ROOT}/include/oneapi/dnnl/dnnl_ukernel.hpp")
+ 
+-  FIND_PACKAGE(BLAS)
++  FIND_PACKAGE(OpenBLAS)
+   FIND_PATH(IDEEP_INCLUDE_DIR ideep.hpp PATHS ${IDEEP_ROOT} PATH_SUFFIXES include)
+   FIND_PATH(MKLDNN_INCLUDE_DIR dnnl.hpp dnnl.h dnnl_ukernel.hpp dnnl_ukernel.h PATHS ${MKLDNN_ROOT} PATH_SUFFIXES include/oneapi/dnnl)
+   IF(NOT MKLDNN_INCLUDE_DIR)
+@@ -166,7 +173,7 @@
+     ENDIF()
+   ENDIF()
+ 
+-  ADD_SUBDIRECTORY(${MKLDNN_ROOT})
++  ADD_SUBDIRECTORY(${MKLDNN_ROOT} ${MKLDNN_BINARY_ROOT})
+ 
+   IF(NOT TARGET dnnl)
+     MESSAGE("Failed to include MKL-DNN target")
+--- cmake/Modules/FindNCCL.cmake.orig	2026-03-28 05:33:31.447352223 -0400
++++ cmake/Modules/FindNCCL.cmake	2026-03-29 10:50:35.043114074 -0400
+@@ -50,22 +50,38 @@
+ find_package_handle_standard_args(NCCL DEFAULT_MSG NCCL_INCLUDE_DIRS NCCL_LIBRARIES)
+ 
+ if(NCCL_FOUND)  # obtaining NCCL version and some sanity checks
++  message(STATUS "NCCL_INCLUDE_DIRS: ${NCCL_INCLUDE_DIRS}")
++  message(STATUS "NCCL_INCLUDE_DIR: ${NCCL_INCLUDE_DIR}")
++  message(STATUS "NCCL_LIBRARY: ${NCCL_LIBRARY}")
++  message(STATUS "NCCL_LIBRARIES: ${NCCL_LIBRARIES}")
++
+   set (NCCL_HEADER_FILE "${NCCL_INCLUDE_DIRS}/nccl.h")
+   message (STATUS "Determining NCCL version from ${NCCL_HEADER_FILE}...")
+   set (OLD_CMAKE_REQUIRED_INCLUDES ${CMAKE_REQUIRED_INCLUDES})
+   list (APPEND CMAKE_REQUIRED_INCLUDES ${NCCL_INCLUDE_DIRS})
+-  include(CheckCXXSymbolExists)
+-  check_cxx_symbol_exists(NCCL_VERSION_CODE nccl.h NCCL_VERSION_DEFINED)
++
++  file(STRINGS ${NCCL_HEADER_FILE} NCCL_VERSION_STRING REGEX "NCCL_VERSION_CODE")
++  file(STRINGS ${NCCL_HEADER_FILE} _NCCL_MAJOR REGEX "NCCL_MAJOR")
++  file(STRINGS ${NCCL_HEADER_FILE} _NCCL_MINOR REGEX "NCCL_MINOR")
++  file(STRINGS ${NCCL_HEADER_FILE} _NCCL_PATCH REGEX "NCCL_PATCH")
++
++  string(REGEX MATCH "[0-9]+" NCCL_VERSION_CODE ${NCCL_VERSION_STRING})
++  string(REGEX MATCH "[0-9]+" NCCL_MAJOR ${_NCCL_MAJOR})
++  string(REGEX MATCH "[0-9]+" NCCL_MINOR ${_NCCL_MINOR})
++  string(REGEX MATCH "[0-9]+" NCCL_PATCH ${_NCCL_PATCH})
++  set(NCCL_VERSION "${NCCL_MAJOR}.${NCCL_MINOR}.${NCCL_PATCH}")
++  message(STATUS "Found NCCL (include: ${NCCL_INCLUDE_DIRS}, library: ${NCCL_LIBRARIES}, version: ${NCCL_VERSION} version_code: ${NCCL_VERSION_CODE})")
++  mark_as_advanced(NCCL_ROOT_DIR NCCL_INCLUDE_DIRS NCCL_LIBRARIES NCCL_VERSION)
+ 
+   # this condition check only works for non static NCCL linking
+-  if (NCCL_VERSION_DEFINED AND NOT USE_STATIC_NCCL)
++  if (NCCL_VERSION AND NOT USE_STATIC_NCCL)
+     set(file "${PROJECT_BINARY_DIR}/detect_nccl_version.cc")
+     file(WRITE ${file} "
+       #include <iostream>
+       #include <nccl.h>
+       int main()
+       {
+-        std::cout << NCCL_MAJOR << '.' << NCCL_MINOR << '.' << NCCL_PATCH << std::endl;
++        std::cerr << NCCL_MAJOR << '.' << NCCL_MINOR << '.' << NCCL_PATCH << std::endl;
+         int x;
+         ncclGetVersion(&x);
+         return x == NCCL_VERSION_CODE;
+@@ -73,13 +89,13 @@
+ ")
+     try_run(NCCL_VERSION_MATCHED compile_result ${PROJECT_BINARY_DIR} ${file}
+           RUN_OUTPUT_VARIABLE NCCL_VERSION_FROM_HEADER
+-          CMAKE_FLAGS  "-DINCLUDE_DIRECTORIES=${NCCL_INCLUDE_DIRS}"
++          CMAKE_FLAGS  "-DINCLUDE_DIRECTORIES=${CUDA_TOOLKIT_ROOT_DIR}/include;${NCCL_INCLUDE_DIRS}"
+           LINK_LIBRARIES ${NCCL_LIBRARIES})
+     if (NOT NCCL_VERSION_MATCHED)
+       message(FATAL_ERROR "Found NCCL header version and library version do not match! \
+ (include: ${NCCL_INCLUDE_DIRS}, library: ${NCCL_LIBRARIES}) Please set NCCL_INCLUDE_DIR and NCCL_LIB_DIR manually.")
+     endif()
+-    message(STATUS "NCCL version: ${NCCL_VERSION_FROM_HEADER}")
++    message(STATUS "NCCL version: ${NCCL_VERSION}")
+   endif ()
+ 
+   set (CMAKE_REQUIRED_INCLUDES ${OLD_CMAKE_REQUIRED_INCLUDES})
+--- cmake/Modules/FindNVSHMEM.cmake.orig	2026-03-29 10:00:03.497689220 -0400
++++ cmake/Modules/FindNVSHMEM.cmake	2026-03-29 18:21:13.956062365 -0400
+@@ -0,0 +1,46 @@
++# Script to find NVIDIA NVSHMEM
++# Defines the following:
++#   NVSHMEM_FOUND       - if the package is found
++#   NVSHMEM_INCLUDE_DIR - the directory for 'nvtx3'
++#   NVSHMEM_HOST_LIB    - the host library linked for using NVSHMEM
++#   NVSHMEM_DEVICE_LIB  - the device library linked for using NVSHMEM
++#
++
++include(FindPackageHandleStandardArgs)
++unset(NVSHMEM_FOUND)
++
++message(STATUS "Searching for NVSHMEM CUDA version ${NVSHMEM_CUDA_VERSION}")
++
++find_path(NVSHMEM_INCLUDE_DIR
++          NAMES nvshmem.h
++          HINTS /usr/include/nvshmem_${NVSHMEM_CUDA_VERSION}
++          PATHS /usr/include/nvshmem_${NVSHMEM_CUDA_VERSION})
++
++find_library(NVSHMEM_HOST_LIB
++             NAMES nvshmem_host libnvshmem_host.so.3
++             HINTS /usr/lib64/nvshmem/${NVSHMEM_CUDA_VERSION}
++             PATHS /usr/lib64/nvshmem/${NVSHMEM_CUDA_VERSION})
++
++find_library(NVSHMEM_DEVICE_LIB
++             NAMES nvshmem_device
++             HINTS /usr/lib64/nvshmem/${NVSHMEM_CUDA_VERSION}
++             PATHS /usr/lib64/nvshmem/${NVSHMEM_CUDA_VERSION})
++
++# set NVSHMEM_FOUND
++find_package_handle_standard_args(NVSHMEM DEFAULT_MSG NVSHMEM_INCLUDE_DIR NVSHMEM_HOST_LIB NVSHMEM_DEVICE_LIB)
++
++# set external variables for usage in CMakeLists.txt
++if (NVSHMEM_FOUND)
++  set(NVSHMEM_FOUND true)
++  message(STATUS "NVSHMEM Found.")
++  message(STATUS "NVSHMEM_INCLUDE_DIR: ${NVSHMEM_INCLUDE_DIR}")
++  message(STATUS "NVSHMEM_HOST_LIB: ${NVSHMEM_HOST_LIB}")
++  message(STATUS "NVSHMEM_DEVICE_LIB: ${NVSHMEM_DEVICE_LIB}")
++  mark_as_advanced(NVSHMEM_FOUND)
++  mark_as_advanced(NVSHMEM_INCLUDE_DIR)
++  mark_as_advanced(NVSHMEM_HOST_LIB)
++  mark_as_advanced(NVSHMEM_DEVICE_LIB)
++else()
++  message(STATUS "NVSHMEM not found.")
++endif()
++
+--- cmake/Modules/FindNVTX3.cmake.orig	2026-03-29 10:00:03.497610564 -0400
++++ cmake/Modules/FindNVTX3.cmake	2026-03-29 10:00:03.497610564 -0400
+@@ -0,0 +1,42 @@
++# Script to find the NVTX3 include directory (Version 3.0, header-only)
++# NVTX also depends on lib dl.
++# Defines the following:
++#   NVTX_FOUND       - if the package is found
++#   NVTX_INCLUDE_DIR - the directory for 'nvtx3'
++#   NVTX_LIBRARIES   - the libraries needed to linked for using NVTX
++#
++# For use with HTGS, add the '-DUSE_NVTX' during compilation to enable
++# profiling with NVTX.
++# If your HTGS graph contains more than 24 tasks, then use both '-DUSE_NVTX'
++# and '-DUSE_MINIMAL_NVTX'
++# The visualization tool NsightSystems must be used to profile and display
++# the output.
++
++include(FindPackageHandleStandardArgs)
++unset(NVTX_FOUND)
++
++# typical root dirs of installations, exactly one of them is used
++
++find_path(NVTX_INCLUDE_DIR
++          NAMES
++          nvtx3/nvToolsExt.h
++          HINTS
++          /usr/local/include
++          /usr/local/cuda/include/nvtx3
++          /usr/include)
++
++# set NVTX_FOUND
++find_package_handle_standard_args(NVTX3 DEFAULT_MSG NVTX_INCLUDE_DIR)
++
++# set external variables for usage in CMakeLists.txt
++if (NVTX3_FOUND)
++  set(NVTX_FOUND true)
++  set(nvtx3_dir ${NVTX_INCLUDE_DIR})
++  message(STATUS "NVTX3 Found. NVTX_INCLUDE_DIR: ${NVTX_INCLUDE_DIR}")
++  message(STATUS "nvtx3_dir: ${nvtx3_dir}")
++  mark_as_advanced(nvtx3_dir)
++  mark_as_advanced(NVTX_INCLUDE_DIR)
++else()
++  message(STATUS "NVTX3 not found.")
++endif()
++
+--- cmake/Modules/FindONNX.cmake.orig	2026-03-29 10:00:03.497689220 -0400
++++ cmake/Modules/FindONNX.cmake	2026-03-29 10:00:03.497689220 -0400
+@@ -0,0 +1,70 @@
++# Script to find the ONNX header files and libraries.
++# Defines the following:
++#   ONNX_FOUND       - if the package is found
++#   ONNX_INCLUDE_DIR - the directory for 'nvtx3'
++#   ONNX_LIBRARIES   - the libraries needed to linked for using ONNX
++#
++
++include(FindPackageHandleStandardArgs)
++unset(ONNX_FOUND)
++
++if (APPLE AND ${CMAKE_SYSTEM_NAME} STREQUAL "Darwin")
++find_path(ONNX_INCLUDE_DIR
++          NAMES
++          onnx_pb.h
++          HINTS
++          /opt/homebrew/opt/onnx/include/onnx)
++elseif (LINUX)
++find_path(ONNX_INCLUDE_DIR
++          NAMES
++          onnx_pb.h
++          HINTS
++          /usr/include/onnx
++          /usr/local/include/onnx)
++endif()
++
++if (NOT DEFINED ONNX_INCLUDE_DIR)
++  message(FATAL_ERROR "Could not find ONNX's header files directory.")
++endif()
++
++# set ONNX_FOUND
++find_package_handle_standard_args(ONNX DEFAULT_MSG ONNX_INCLUDE_DIR)
++
++if (APPLE AND ${CMAKE_SYSTEM_NAME} STREQUAL "Darwin")
++find_path(ONNX_LIBRARY_DIR
++          NAMES
++          libonnx.dylib
++          libonnx_proto.dylib
++          HINTS
++          /opt/homebrew/opt/onnx/lib)
++elseif (LINUX)
++find_path(ONNX_LIBRARY_DIR
++          NAMES
++          libonnx.so
++          libonnx_proto.so
++          HINTS
++          /usr/lib64
++          /usr/local/lib64)
++endif()
++
++if (NOT DEFINED ONNX_LIBRARY_DIR)
++  message(FATAL_ERROR "Could not find ONNX libraries directory.")
++endif()
++
++# set ONNX_FOUND
++find_package_handle_standard_args(ONNX DEFAULT_MSG ONNX_LIBRARY_DIR)
++
++# set external variables for usage in CMakeLists.txt
++if (ONNX_FOUND)
++  message(STATUS "Found ONNX.")
++  message(STATUS "ONNX_INCLUDE_DIR: ${ONNX_INCLUDE_DIR}")
++  message(STATUS "ONNX_LIBRARY_DIR: ${ONNX_LIBRARY_DIR}")
++  set(ONNX_FOUND True)
++  set(ONNX_INCLUDE_DIR ${ONNX_INCLUDE_DIR})
++  set(ONNX_LIBRARY_DIR ${ONNX_LIBRARY_DIR})
++  mark_as_advanced(ONNX_INCLUDE_DIR)
++  mark_as_advanced(ONNX_LIBRARY_DIR)
++else()
++  message(FATAL_ERROR "ONNX not found.")
++endif()
++
+--- cmake/Modules/FindOpenBLAS.cmake.orig	2026-03-27 08:20:19.461079853 -0400
++++ cmake/Modules/FindOpenBLAS.cmake	2026-03-29 10:00:03.497800371 -0400
+@@ -1,4 +1,69 @@
++set(Open_BLAS_INCLUDE_SEARCH_PATHS
++    /usr/include
++    /usr/include/openblas
++    /usr/include/openblas-base
++    /usr/local/include
++    /usr/local/include/openblas
++    /usr/local/include/openblas-base
++    /usr/local/opt/openblas/include
++    /opt/Openblas/include
++    $ENV{OpenBLAS}/include
++    $ENV{OpenBLAS_HOME}/include
++)
++
++set(Open_BLAS_LIB_SEARCH_PATHS
++    /lib64
++    /usr/lib64
++    /lib
++    /usr/lib
++    /lib/openblas-base
++    /usr/lib/openblas-base
++    /usr/local/lib
++    /usr/local/lib64
++    /usr/local/opt/openblas/lib
++    /opt/OpenBLAS/lib
++    $ENV{OpenBLAS}/lib
++    $ENV{OpenBLAS}/lib64
++    $ENV{OpenBLAS_HOME}/lib
++ )
++
++FIND_PATH(OpenBLAS_INCLUDE_DIR NAMES cblas.h PATHS ${Open_BLAS_INCLUDE_SEARCH_PATHS})
++FIND_LIBRARY(OpenBLAS_LIB NAMES openblas PATHS ${Open_BLAS_LIB_SEARCH_PATHS})
++
++SET(OpenBLAS_FOUND ON)
++
++message(STATUS "OpenBLAS_INCLUDE_DIR: ${OpenBLAS_INCLUDE_DIR}")
++
++#    Check include files
++IF(NOT OpenBLAS_INCLUDE_DIR)
++    SET(OpenBLAS_FOUND OFF)
++    MESSAGE(STATUS "Could not find OpenBLAS include. Turning OpenBLAS_FOUND off")
++ENDIF()
++
++message(STATUS "OpenBLAS_LIB: ${OpenBLAS_LIB}")
+ 
++#    Check libraries
++IF(NOT OpenBLAS_LIB)
++    SET(OpenBLAS_FOUND OFF)
++    MESSAGE(STATUS "Could not find OpenBLAS lib. Turning OpenBLAS_FOUND off")
++ENDIF()
++
++IF (OpenBLAS_FOUND)
++  IF (NOT OpenBLAS_FIND_QUIETLY)
++    MESSAGE(STATUS "Found OpenBLAS libraries: ${OpenBLAS_LIB}")
++    MESSAGE(STATUS "Found OpenBLAS include: ${OpenBLAS_INCLUDE_DIR}")
++  ENDIF (NOT OpenBLAS_FIND_QUIETLY)
++ELSE (OpenBLAS_FOUND)
++  IF (OpenBLAS_FIND_REQUIRED)
++    MESSAGE(FATAL_ERROR "Could not find OpenBLAS")
++  ENDIF (OpenBLAS_FIND_REQUIRED)
++ENDIF (OpenBLAS_FOUND)
++
++MARK_AS_ADVANCED(
++    OpenBLAS_INCLUDE_DIR
++    OpenBLAS_LIB
++    OpenBLAS
++)
+ 
+ SET(Open_BLAS_INCLUDE_SEARCH_PATHS
+   /usr/include
+@@ -15,12 +80,12 @@
+ )
+ 
+ SET(Open_BLAS_LIB_SEARCH_PATHS
+-        /lib/
+-        /lib/openblas-base
+-        /lib64/
++        /lib64
++        /usr/lib64
++        /lib
+         /usr/lib
++        /lib/openblas-base
+         /usr/lib/openblas-base
+-        /usr/lib64
+         /usr/local/lib
+         /usr/local/lib64
+         /usr/local/opt/openblas/lib
+--- cmake/Modules/FindOpenMP.cmake.orig	2026-03-27 08:20:19.461079853 -0400
++++ cmake/Modules/FindOpenMP.cmake	2026-03-29 10:00:03.497914201 -0400
+@@ -94,6 +94,8 @@
+     if(CMAKE_${LANG}_COMPILER_ID STREQUAL "Clang" AND CMAKE_${LANG}_COMPILER_FRONTEND_VARIANT STREQUAL "MSVC")
+       # clang-cl specific flags
+       set(OMP_FLAG_Clang "-Xclang -fopenmp=libomp" "-Xclang -fopenmp=libiomp5" "-Xclang -fopenmp")
++    elseif (CMAKE_C_COMPILER_ID STREQUAL "GNU")
++      set(OMP_FLAG_GNU "-fopenmp")
+     else()
+       # regular clang flags
+       set(OMP_FLAG_Clang "-fopenmp=libomp" "-fopenmp=libiomp5" "-fopenmp")
+@@ -133,6 +135,10 @@
+     set(OMP_FLAG_Flang "-fopenmp")
+     set(OMP_FLAG_SunPro "-xopenmp")
+     set(OMP_FLAG_XL "-qsmp=omp")
++    set(OMP_FLAG_GNU "-fopenmp")
++    set(OMP_FLAG_C_GNU "-fopenmp")
++    set(OMP_FLAG_CXX_GNU "-fopenmp")
++    set(OMP_FLAG_Fortran_GNU "-fopenmp")
+     # Cray compiler activate OpenMP with -h omp, which is enabled by default.
+     set(OMP_FLAG_Cray " " "-h omp")
+ 
+@@ -290,12 +296,19 @@
+     endif()
+ 
+     if (NOT OpenMP_libomp_LIBRARY)
++      if (CMAKE_C_COMPILER_ID MATCHES "Clang")
+       find_library(OpenMP_libomp_LIBRARY
+-        NAMES omp gomp iomp5
++                     NAMES omp iomp5
+         HINTS ${CMAKE_${LANG}_IMPLICIT_LINK_DIRECTORIES}
+-        DOC "libomp location for OpenMP"
+-      )
++                     DOC "libomp location for Clang OpenMP")
+       mark_as_advanced(OpenMP_libomp_LIBRARY)
++      elseif(CMAKE_C_COMPILER_ID STREQUAL "GNU")
++        find_library(OpenMP_libomp_LIBRARY
++                     NAMES omp iomp5
++                     HINTS ${CMAKE_${LANG}_IMPLICIT_LINK_DIRECTORIES}
++                     DOC "libomp location for GNU OpenMP")
++        mark_as_advanced(OpenMP_libomp_LIBRARY)
++      endif()
+     endif()
+ 
+     # Use OpenMP_PREFIX if defined
+@@ -327,6 +340,8 @@
+         set("${OPENMP_FLAG_VAR}" "${OPENMP_FLAG}" PARENT_SCOPE)
+         if(OpenMP_libomp_LIBRARY MATCHES "iomp5")
+           set("${OPENMP_LIB_NAMES_VAR}" "libiomp5" PARENT_SCOPE)
++        elseif (OpenMP_libomp_LIBRARY MATCHES "gomp")
++          set("${OPENMP_LIB_NAMES_VAR}" "libgomp" PARENT_SCOPE)
+         else()
+           set("${OPENMP_LIB_NAMES_VAR}" "libomp" PARENT_SCOPE)
+         endif()
+--- cmake/ProtoBuf.cmake.orig	2026-03-27 08:20:19.461899160 -0400
++++ cmake/ProtoBuf.cmake	2026-03-29 10:00:03.498039094 -0400
+@@ -22,12 +22,6 @@
+     set(__caffe2_CMAKE_CXX_FLAGS ${CMAKE_CXX_FLAGS})
+     set(CMAKE_WINDOWS_EXPORT_ALL_SYMBOLS OFF)
+     set(BUILD_SHARED_LIBS OFF)
+-    if(${COMPILER_SUPPORTS_HIDDEN_VISIBILITY})
+-      set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -fvisibility=hidden")
+-    endif()
+-    if(${COMPILER_SUPPORTS_HIDDEN_INLINE_VISIBILITY})
+-      set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -fvisibility-inlines-hidden")
+-    endif()
+   endif()
+ 
+   set(__caffe2_CMAKE_POSITION_INDEPENDENT_CODE ${CMAKE_POSITION_INDEPENDENT_CODE})
+--- cmake/public/cuda.cmake.orig	2026-03-28 05:33:31.447352223 -0400
++++ cmake/public/cuda.cmake	2026-03-29 10:00:03.498144988 -0400
+@@ -137,15 +137,21 @@
+ # ---[ CUDA libraries wrapper
+ 
+ # find lbnvrtc.so
++message(STATUS "CUDA_NVRTC_LIB: ${CUDA_NVRTC_LIB}")
++message(STATUS "CUDA_nvrtc_LIBRARY: ${CUDA_nvrtc_LIBRARY}")
++
++if (NOT CUDA_NVRTC_LIB)
+ set(CUDA_NVRTC_LIB "${CUDA_nvrtc_LIBRARY}" CACHE FILEPATH "")
++endif()
++
+ if(CUDA_NVRTC_LIB AND NOT CUDA_NVRTC_SHORTHASH)
+-  find_package(Python COMPONENTS Interpreter)
++  find_package(Python3 COMPONENTS Interpreter)
+   execute_process(
+-    COMMAND "${Python_EXECUTABLE}" -c
++    COMMAND "${Python3_EXECUTABLE}" -c
+     "import hashlib;hash=hashlib.sha256();hash.update(open('${CUDA_NVRTC_LIB}','rb').read());print(hash.hexdigest()[:8])"
+-    RESULT_VARIABLE _retval
++    RESULT_VARIABLE NVRTC_HASH_RETVAL
+     OUTPUT_VARIABLE CUDA_NVRTC_SHORTHASH)
+-  if(NOT _retval EQUAL 0)
++  if(NOT NVRTC_HASH_RETVAL EQUAL 0)
+     message(WARNING "Failed to compute shorthash for libnvrtc.so")
+     set(CUDA_NVRTC_SHORTHASH "XXXXXXXX")
+   else()
+@@ -327,11 +333,10 @@
+ 
+ # setting nvcc arch flags
+ torch_cuda_get_nvcc_gencode_flag(NVCC_FLAGS_EXTRA)
++
+ # CMake 3.18 adds integrated support for architecture selection, but we can't rely on it
+-if(DEFINED CMAKE_CUDA_ARCHITECTURES)
+-  message(WARNING
+-          "pytorch is not compatible with `CMAKE_CUDA_ARCHITECTURES` and will ignore its value. "
+-          "Please configure `TORCH_CUDA_ARCH_LIST` instead.")
++message(STATUS "CMAKE_CUDA_ARCHITECTURES: ${CMAKE_CUDA_ARCHITECTURES}")
++if (NOT CMAKE_CUDA_ARCHITECTURES)
+   set(CMAKE_CUDA_ARCHITECTURES OFF)
+ endif()
+ 
+@@ -350,9 +355,7 @@
+ string(REPLACE ";" "," SUPPRESS_WARNING_FLAGS "${SUPPRESS_WARNING_FLAGS}")
+ list(APPEND CUDA_NVCC_FLAGS -Xcudafe ${SUPPRESS_WARNING_FLAGS})
+ 
+-set(CUDA_PROPAGATE_HOST_FLAGS_BLOCKLIST "-Werror")
+ if(MSVC)
+-  list(APPEND CUDA_NVCC_FLAGS "--Werror" "cross-execution-space-call")
+   list(APPEND CUDA_NVCC_FLAGS "--no-host-device-move-forward")
+ endif()
+ 
+@@ -382,6 +385,27 @@
+ # Set expt-extended-lambda to support lambda on device
+ list(APPEND CUDA_NVCC_FLAGS "--expt-extended-lambda")
+ 
++string(APPEND CMAKE_CUDA_FLAGS " -DCUTLASS_ENABLE_TENSOR_CORE_MMA=1")
++string(APPEND CMAKE_CUDA_FLAGS_DEBUG " -DCUTLASS_ENABLE_TENSOR_CORE_MMA=1")
++string(APPEND CMAKE_CUDA_FLAGS_MINSIZEREL " -DCUTLASS_ENABLE_TENSOR_CORE_MMA=1")
++string(APPEND CMAKE_CUDA_FLAGS_RELEASE " -DCUTLASS_ENABLE_TENSOR_CORE_MMA=1")
++string(APPEND CMAKE_CUDA_FLAGS_RELWITHDEBINFO " -DCUTLASS_ENABLE_TENSOR_CORE_MMA=1")
++
++string(APPEND CMAKE_CUDA_FLAGS " -DCUTLASS_ENABLE_SM90_EXTENDED_MMA_SHAPES=1")
++string(APPEND CMAKE_CUDA_FLAGS_DEBUG " -DCUTLASS_ENABLE_SM90_EXTENDED_MMA_SHAPES=1")
++string(APPEND CMAKE_CUDA_FLAGS_MINSIZEREL " -DCUTLASS_ENABLE_SM90_EXTENDED_MMA_SHAPES=1")
++string(APPEND CMAKE_CUDA_FLAGS_RELEASE " -DCUTLASS_ENABLE_SM90_EXTENDED_MMA_SHAPES=1")
++string(APPEND CMAKE_CUDA_FLAGS_RELWITHDEBINFO " -DCUTLASS_ENABLE_SM90_EXTENDED_MMA_SHAPES=1")
++
++
++string(APPEND CMAKE_CUDA_FLAGS " -DCUTE_SM90_EXTENDED_MMA_SHAPES_ENABLED")
++string(APPEND CMAKE_CUDA_FLAGS_DEBUG " -DCUTE_SM90_EXTENDED_MMA_SHAPES_ENABLED")
++string(APPEND CMAKE_CUDA_FLAGS_MINSIZEREL " -DCUTE_SM90_EXTENDED_MMA_SHAPES_ENABLED")
++string(APPEND CMAKE_CUDA_FLAGS_RELEASE " -DCUTE_SM90_EXTENDED_MMA_SHAPES_ENABLED")
++string(APPEND CMAKE_CUDA_FLAGS_RELWITHDEBINFO " -DCUTE_SM90_EXTENDED_MMA_SHAPES_ENABLED")
++
++set(CMAKE_CUDA_HOST_COMPILER "${CMAKE_CXX_COMPILER}")
++
+ foreach(FLAG ${CUDA_NVCC_FLAGS})
+   string(FIND "${FLAG}" " " flag_space_position)
+   if(NOT flag_space_position EQUAL -1)
+--- cmake/Summary.cmake.orig	2026-03-27 08:20:19.461899160 -0400
++++ cmake/Summary.cmake	2026-03-29 10:00:03.498272776 -0400
+@@ -23,6 +23,7 @@
+   message(STATUS "  CMAKE_PREFIX_PATH     : ${CMAKE_PREFIX_PATH}")
+   message(STATUS "  CMAKE_INSTALL_PREFIX  : ${CMAKE_INSTALL_PREFIX}")
+   message(STATUS "  USE_GOLD_LINKER       : ${USE_GOLD_LINKER}")
++  message(STATUS "  SLEEF_SHOW_CONFIG     : ${SLEEF_SHOW_CONFIG}")
+   message(STATUS "")
+ 
+   message(STATUS "  TORCH_VERSION         : ${TORCH_VERSION}")
+@@ -39,13 +40,14 @@
+   message(STATUS "  BUILD_PYTHON          : ${BUILD_PYTHON}")
+   if(${BUILD_PYTHON})
+     message(STATUS "    Python version      : ${Python_VERSION}")
+-    message(STATUS "    Python executable   : ${Python_EXECUTABLE}")
+-    message(STATUS "    Python library      : ${Python_LIBRARIES}")
+-    message(STATUS "    Python includes     : ${Python_INCLUDE_DIRS}")
+-    message(STATUS "    Python site-package : ${Python_SITELIB}")
++    message(STATUS "    Python executable   : ${Python3_EXECUTABLE}")
++    message(STATUS "    Python library      : ${Python3_LIBRARIES}")
++    message(STATUS "    Python includes     : ${Python3_INCLUDE_DIRS}")
++    message(STATUS "    Python site-package : ${Python3_SITELIB}")
+   endif()
+   message(STATUS "  BUILD_SHARED_LIBS     : ${BUILD_SHARED_LIBS}")
+   message(STATUS "  CAFFE2_USE_MSVC_STATIC_RUNTIME     : ${CAFFE2_USE_MSVC_STATIC_RUNTIME}")
++  message(STATUS "  USE_SYSTEM_ONNX       : ${USE_SYSTEM_ONNX}")
+   message(STATUS "  BUILD_TEST            : ${BUILD_TEST}")
+   message(STATUS "  BUILD_JNI             : ${BUILD_JNI}")
+   message(STATUS "  BUILD_MOBILE_AUTOGRAD : ${BUILD_MOBILE_AUTOGRAD}")
+--- cmake/TorchConfig.cmake.in.orig	2026-03-28 05:33:31.447352223 -0400
++++ cmake/TorchConfig.cmake.in	2026-03-29 10:00:03.498368289 -0400
+@@ -141,7 +141,9 @@
+     append_torchlib_if_found(c10_xpu torch_xpu)
+ endif()
+ 
+-find_library(TORCH_LIBRARY torch PATHS "${TORCH_INSTALL_PREFIX}/lib")
++find_library(TORCH_LIBRARY torch
++             PATHS "${TORCH_INSTALL_PREFIX}/lib64" "${TORCH_INSTALL_PREFIX}/lib")
++
+ # the statements below changes target properties on
+ # - the imported target from Caffe2Targets.cmake in shared library mode (see the find_package above)
+ #    - this is untested whether it is the correct (or desired) methodology in CMake
+--- requirements-build.txt.orig	2026-03-27 08:20:19.522197649 -0400
++++ requirements-build.txt	2026-04-03 09:39:42.531181469 -0400
+@@ -1,5 +1,5 @@
+ # Build System requirements
+-setuptools>=70.1.0,<82
++setuptools>=70.1.0,<84
+ cmake>=3.27
+ ninja
+ numpy
+--- setup.py.orig	2026-03-27 08:20:19.000000000 -0400
++++ setup.py	2026-04-03 10:09:53.276473662 -0400
+@@ -404,6 +404,7 @@
+ filtered_args = []
+ for i, arg in enumerate(sys.argv):
+     if arg in ("--cmake", "--cmake-only"):
++        CMAKE_ONLY = True
+         continue
+     if arg == "rebuild" or arg == "build":
+         arg = "build"  # rebuild is gone, make it build
+--- test/cpp/c10d/CMakeLists.txt.orig	2026-03-28 05:33:31.449352170 -0400
++++ test/cpp/c10d/CMakeLists.txt	2026-03-31 15:21:36.456196808 -0400
+@@ -1,7 +1,7 @@
+ if(USE_CUDA)
+   add_library(c10d_cuda_test CUDATest.cu)
+   target_include_directories(c10d_cuda_test PRIVATE $<BUILD_INTERFACE:${TORCH_SRC_DIR}/csrc/distributed>)
+-  target_link_libraries(c10d_cuda_test torch_cuda)
++  target_link_libraries(c10d_cuda_test torch_cuda CUDA::cudart)
+   add_dependencies(c10d_cuda_test torch_cuda)
+ endif()
+ 
+@@ -41,8 +41,8 @@
+ 
+ if(USE_CUDA)
+   if(USE_GLOO AND USE_C10D_GLOO)
+-    c10d_add_test(ProcessGroupGlooTest.cpp LINK_LIBRARIES torch_cpu c10d_cuda_test gtest_main INSTALL_TEST ${INSTALL_TEST})
+-    c10d_add_test(ProcessGroupGlooAsyncTest.cpp LINK_LIBRARIES torch_cpu c10d_cuda_test gtest_main INSTALL_TEST ${INSTALL_TEST})
++    c10d_add_test(ProcessGroupGlooTest.cpp LINK_LIBRARIES CUDA::cudart torch_cpu gloo gloo_cuda c10d_cuda_test gtest_main INSTALL_TEST ${INSTALL_TEST})
++    c10d_add_test(ProcessGroupGlooAsyncTest.cpp LINK_LIBRARIES CUDA::cudart torch_cpu gloo gloo_cuda c10d_cuda_test gtest_main INSTALL_TEST ${INSTALL_TEST})
+   endif()
+   if(USE_NCCL AND USE_C10D_NCCL)
+     # NCCL is a private dependency of libtorch, but the tests include some
+@@ -51,10 +51,10 @@
+     # a private dependency of the tests as well.
+     c10d_add_test(
+       ProcessGroupNCCLTest.cpp
+-      LINK_LIBRARIES torch_cpu c10d_cuda_test gtest_main __caffe2_nccl INSTALL_TEST ${INSTALL_TEST})
++      LINK_LIBRARIES CUDA::cudart torch_cpu c10d_cuda_test gtest_main __caffe2_nccl INSTALL_TEST ${INSTALL_TEST})
+     c10d_add_test(
+       ProcessGroupNCCLErrorsTest.cpp
+-      LINK_LIBRARIES torch_cpu c10d_cuda_test gtest_main __caffe2_nccl INSTALL_TEST ${INSTALL_TEST})
++      LINK_LIBRARIES CUDA::cudart torch_cpu c10d_cuda_test gtest_main __caffe2_nccl INSTALL_TEST ${INSTALL_TEST})
+     if(INSTALL_TEST)
+       install(TARGETS c10d_cuda_test DESTINATION lib)
+     endif()
+--- test/cpp/jit/CMakeLists.txt.orig	2026-03-27 08:20:19.535666463 -0400
++++ test/cpp/jit/CMakeLists.txt	2026-03-29 10:00:03.498473597 -0400
+@@ -22,12 +22,11 @@
+     ${TORCH_SRC_DIR}/csrc/jit/mobile/profiler_edge.cpp)
+ endif()
+ 
+-add_library(backend_with_compiler SHARED
+-        ${BACKEND_WITH_COMPILER_SRCS}
+-        )
++add_library(backend_with_compiler SHARED ${BACKEND_WITH_COMPILER_SRCS})
++
+ if(USE_KINETO)
+-  set_target_properties(backend_with_compiler PROPERTIES COMPILE_FLAGS
+-  "-DUSE_KINETO")
++  set_target_properties(backend_with_compiler PROPERTIES
++                        COMPILE_FLAGS "-DUSE_KINETO")
+ endif()
+ target_link_libraries(backend_with_compiler torch)
+ 
+@@ -100,8 +99,7 @@
+ 
+ add_executable(test_jit
+   ${TORCH_ROOT}/test/cpp/common/main.cpp
+-  ${JIT_TEST_SRCS}
+-)
++  ${JIT_TEST_SRCS})
+ 
+ # We also build with UBSAN flag in build_asan.h
+ if(USE_ASAN)
+@@ -109,9 +107,7 @@
+   target_link_libraries(test_jit PRIVATE "-fsanitize=undefined")
+ endif()
+ 
+-target_link_libraries(
+-  test_jit PRIVATE flatbuffers)
+-
++target_link_libraries(test_jit PRIVATE flatbuffers)
+ 
+ # TODO temporary until we can delete the old gtest polyfills.
+ target_compile_definitions(test_jit PRIVATE USE_GTEST)
+@@ -142,6 +138,7 @@
+ 
+ if(USE_CUDA)
+   target_compile_definitions(test_jit PRIVATE USE_CUDA)
++  target_link_libraries(test_jit PRIVATE torch_cuda)
+   # Suppress sign compare checks for NVFUSER JIT tests
+   if(NOT MSVC)
+     target_compile_options(test_jit PRIVATE $<$<COMPILE_LANGUAGE:CXX>:-Wno-sign-compare>)
+--- third_party/benchmark/CMakeLists.txt.orig	2026-03-27 08:25:08.637299690 -0400
++++ third_party/benchmark/CMakeLists.txt	2026-03-29 10:00:03.498610587 -0400
+@@ -7,7 +7,7 @@
+ option(BENCHMARK_ENABLE_EXCEPTIONS "Enable the use of exceptions in the benchmark library." ON)
+ option(BENCHMARK_ENABLE_LTO "Enable link time optimisation of the benchmark library." OFF)
+ option(BENCHMARK_USE_LIBCXX "Build and test using libc++ as the standard library." OFF)
+-option(BENCHMARK_ENABLE_WERROR "Build Release candidates with -Werror." ON)
++option(BENCHMARK_ENABLE_WERROR "Build Release candidates with -Werror." OFF)
+ option(BENCHMARK_FORCE_WERROR "Build Release candidates with -Werror regardless of compiler issues." OFF)
+ 
+ if("${CMAKE_CXX_COMPILER_ID}" STREQUAL "PGI")
+@@ -196,17 +196,11 @@
+   add_cxx_compiler_flag(-Wfloat-equal)
+   add_cxx_compiler_flag(-Wold-style-cast)
+   add_cxx_compiler_flag(-Wconversion)
+-  if(BENCHMARK_ENABLE_WERROR)
+-      add_cxx_compiler_flag(-Werror)
+-  endif()
+   if (NOT BENCHMARK_ENABLE_TESTING)
+     # Disable warning when compiling tests as gtest does not use 'override'.
+     add_cxx_compiler_flag(-Wsuggest-override)
+   endif()
+-  add_cxx_compiler_flag(-pedantic)
+-  add_cxx_compiler_flag(-pedantic-errors)
+   add_cxx_compiler_flag(-Wshorten-64-to-32)
+-  add_cxx_compiler_flag(-fstrict-aliasing)
+   # Disable warnings regarding deprecated parts of the library while building
+   # and testing those parts of the library.
+   add_cxx_compiler_flag(-Wno-deprecated-declarations)
+@@ -217,13 +211,6 @@
+     add_cxx_compiler_flag(-wd1786)
+     add_cxx_compiler_flag(-fno-finite-math-only)
+   endif()
+-  # Disable deprecation warnings for release builds (when -Werror is enabled).
+-  if(BENCHMARK_ENABLE_WERROR)
+-      add_cxx_compiler_flag(-Wno-deprecated)
+-  endif()
+-  if (NOT BENCHMARK_ENABLE_EXCEPTIONS)
+-    add_cxx_compiler_flag(-fno-exceptions)
+-  endif()
+ 
+   if (HAVE_CXX_FLAG_FSTRICT_ALIASING)
+     if (NOT CMAKE_CXX_COMPILER_ID STREQUAL "Intel" AND NOT CMAKE_CXX_COMPILER_ID STREQUAL "IntelLLVM") #ICC17u2: Many false positives for Wstrict-aliasing
+--- third_party/cudnn_frontend/python/CMakeLists.txt.orig	2026-03-27 08:25:08.955547366 -0400
++++ third_party/cudnn_frontend/python/CMakeLists.txt	2026-03-29 10:00:03.504981635 -0400
+@@ -99,8 +99,6 @@
+     target_compile_options(_compiled_module PRIVATE /wd4458)
+     target_compile_options(_compiled_module PRIVATE /wd4505)
+     target_compile_options(_compiled_module PRIVATE /bigobj)
+-else()
+-    add_compile_options(-fvisibility=hidden)
+ endif()
+ 
+ set_target_properties(
+--- third_party/cutlass/CUDA.cmake.orig	2026-03-27 08:25:08.982407946 -0400
++++ third_party/cutlass/CUDA.cmake	2026-03-29 10:00:03.505400341 -0400
+@@ -46,6 +46,13 @@
+   set(CUDA_VERSION_MAJOR ${CUDAToolkit_VERSION_MAJOR})
+   set(CUDA_VERSION_MINOR ${CUDAToolkit_VERSION_MINOR})
+ endif()
++
++if (CUDA_VERSION VERSION_LESS 10.1)
++  set(CUTLASS_ENABLE_TENSOR_CORE_MMA_DEFAULT OFF)
++else()
++  set(CUTLASS_ENABLE_TENSOR_CORE_MMA_DEFAULT ON)
++endif()
++
+ if(NOT CUDA_TOOLKIT_ROOT_DIR)
+   # In some scenarios, such as clang device compilation, the toolkit root may not be set, so we 
+   # force it here to the nvcc we found via the CUDAToolkit package.
+@@ -53,7 +60,26 @@
+ endif()
+ 
+ if (CMAKE_CUDA_COMPILER_ID MATCHES "(nvcc|[Nn][Vv][Ii][Dd][Ii][Aa])")
++  message(STATUS "Using nvcc tools for device compilation")
+   set(CUTLASS_NVCC_DEVICE_COMPILE ON CACHE BOOL "Using nvcc tools for device compilation")
++
++  set(CUTLASS_NVCC_EMBED_CUBIN ON CACHE BOOL "Embed compiled CUDA kernel binaries into executables.")
++  set(CUTLASS_NVCC_EMBED_PTX ON CACHE BOOL "Embed compiled PTX into executables.")
++  set(CUTLASS_NVCC_KEEP OFF CACHE BOOL "Keep intermediate files generated by NVCC.")
++  set(CUTLASS_ENABLE_F16C OFF CACHE BOOL "Enable F16C x86 extensions in host code.")
++
++  set(CUTLASS_ENABLE_TENSOR_CORE_MMA ${CUTLASS_ENABLE_TENSOR_CORE_MMA_DEFAULT}
++      CACHE BOOL
++      "Enable PTX mma instruction for collective matrix multiply operations.")
++
++  if (CUTLASS_ENABLE_TENSOR_CORE_MMA)
++    list(APPEND CUTLASS_CUDA_FLAGS -DCUTLASS_ENABLE_TENSOR_CORE_MMA=1)
++  endif()
++  if ((CMAKE_CXX_COMPILER_ID MATCHES "GNU") OR (CMAKE_CXX_COMPILER_ID MATCHES "Clang"))
++    list(APPEND CUTLASS_CUDA_NVCC_FLAGS -Xcompiler=-mf16c)
++  endif()
++
++  message(STATUS "Using NVCC flags: ${CUTLASS_CUDA_NVCC_FLAGS}")
+ elseif (CMAKE_CUDA_COMPILER_ID MATCHES "[Cc]lang")
+   set(CUTLASS_CLANG_DEVICE_COMPILE ON CACHE BOOL "Using Clang tools for device compilation")
+ else()
+--- third_party/fbgemm/CMakeLists.txt.orig	2026-03-27 08:25:09.286556369 -0400
++++ third_party/fbgemm/CMakeLists.txt	2026-03-29 10:00:03.505722233 -0400
+@@ -29,14 +29,14 @@
+ # Define function to extract filelists from defs.bzl file
+ function(get_filelist name outputvar)
+   execute_process(
+-    COMMAND "${Python_EXECUTABLE}" -c
++    COMMAND "${Python3_EXECUTABLE}" -c
+             "exec(open('defs.bzl').read());print(';'.join(${name}))"
+     WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+     OUTPUT_VARIABLE _tempvar
+     RESULT_VARIABLE _resvar
+     ERROR_VARIABLE _errvar)
+   if(NOT "${_resvar}" EQUAL "0")
+-    message(WARNING "Failed to execute Python (${Python_EXECUTABLE})\n"
++    message(WARNING "Failed to execute Python (${Python3_EXECUTABLE})\n"
+       "Result: ${_resvar}\n"
+       "Error: ${_errvar}\n")
+   endif()
+@@ -80,13 +80,18 @@
+ option(FBGEMM_BUILD_TESTS "Build fbgemm unit tests" ON)
+ option(FBGEMM_BUILD_BENCHMARKS "Build fbgemm benchmarks" ON)
+ option(FBGEMM_BUILD_DOCS "Build fbgemm documentation" OFF)
++if (LINUX)
++  option(FBGEMM_BUILD_FBGEMM_GPU "Build fbgemm_gpu library" ON)
++else()
++ option(FBGEMM_BUILD_FBGEMM_GPU "Build fbgemm_gpu library" OFF)
++endif()
+ option(FBGEMM_USE_IPO "Build fbgemm with interprocedural optimization" OFF)
+ option(DISABLE_FBGEMM_AUTOVEC "Disable FBGEMM Autovec" OFF)
+ 
+ set_property(CACHE FBGEMM_LIBRARY_TYPE PROPERTY STRINGS DEFAULT STATIC SHARED)
+ string(TOUPPER "${FBGEMM_LIBRARY_TYPE}" FBGEMM_LIBRARY_TYPE)
+ if(FBGEMM_LIBRARY_TYPE STREQUAL "DEFAULT")
+-  if(BUILD_SHARED_LIB)
++  if (BUILD_SHARED_LIBS)
+     set(FBGEMM_LIBRARY_TYPE "SHARED")
+   else()
+     set(FBGEMM_LIBRARY_TYPE "STATIC")
+--- third_party/fbgemm/fbgemm_gpu/CMakeLists.txt.orig	2026-03-27 08:25:09.289230036 -0400
++++ third_party/fbgemm/fbgemm_gpu/CMakeLists.txt	2026-03-29 10:00:03.506161569 -0400
+@@ -14,9 +14,31 @@
+ set(FBGEMM_GPU ${CMAKE_CURRENT_SOURCE_DIR})
+ set(FBGEMM ${CMAKE_CURRENT_SOURCE_DIR}/..)
+ set(THIRDPARTY ${FBGEMM}/external)
++set(TORCH_INCLUDE_DIR ${CMAKE_SOURCE_DIR}/torch/include)
++set(TORCH_API_INCLUDE_DIR ${CMAKE_SOURCE_DIR}/torch/include/torch/csrc/api/include)
++set(ATEN_SRC_DIR ${CMAKE_SOURCE_DIR}/aten/src)
++set(C10_INCLUDE_DIR ${CMAKE_BINARY_DIR})
+ 
+ include(${CMAKEMODULES}/Utilities.cmake)
+ 
++message(STATUS "CMAKE_CUDA_COMPILER: ${CMAKE_CUDA_COMPILER}")
++
++if (((EXISTS "/opt/rocm") OR (EXISTS $ENV{ROCM_PATH}))
++    AND (${CMAKE_CUDA_COMPILER} STREQUAL ""))
++  message(STATUS "AMD GPU detected; setting to ROCm build")
++  set(USE_ROCM ON CACHE BOOL "USE_ROCM" FORCE)
++else()
++  set(USE_ROCM OFF CACHE BOOL "USE_ROCM" FORCE)
++endif()
++
++if (NOT USE_ROCM)
++  if (NOT (EXISTS "${CMAKE_CUDA_COMPILER}"))
++    message(FATAL_ERROR "Not using ROCm and CMAKE_CUDA_COMPILER is invalid.")
++  endif()
++
++  set(USE_CUDA ON CACHE BOOL "USE_CUDA" FORCE)
++endif()
++
+ set(CMAKE_VERBOSE_MAKEFILE ON)
+ 
+ ################################################################################
+@@ -53,17 +75,15 @@
+       "Invalid FBGEMM_BUILD_VARIANT value: ${FBGEMM_BUILD_VARIANT}.
+       Allowed values: ${BUILD_VARIANT_VALUES}")
+   endif()
++endif()
+ 
+-elseif(((EXISTS "/opt/rocm/") OR (EXISTS $ENV{ROCM_PATH})) AND
+-  (NOT EXISTS "/bin/nvcc"))
+-  message(
+-    "AMD GPU has been detected; will default to ROCm build"
+-  )
++if (EXISTS "/opt/rocm/" AND ${CMAKE_CUDA_COMPILER} STREQUAL "")
++  message(STATUS "AMD GPU detected; setting to ROCm build")
++  set(USE_CUDA OFF CACHE BOOL "USE_CUDA" FORCE)
+   set(FBGEMM_BUILD_VARIANT "${BUILD_VARIANT_ROCM}")
+-
+ else()
++  set(USE_ROCM OFF CACHE BOOL "USE_ROCM" FORCE)
+   set(FBGEMM_BUILD_VARIANT "${BUILD_VARIANT_CUDA}")
+-
+ endif()
+ 
+ ################################################################################
+@@ -78,8 +98,7 @@
+   BLOCK_PRINT("The project is built using scikit-build")
+ endif()
+ 
+-BLOCK_PRINT(
+-  "Build Settings"
++BLOCK_PRINT("Build Settings"
+   ""
+   "FBGEMM_BUILD_TARGET    : ${FBGEMM_BUILD_TARGET}"
+   "FBGEMM_BUILD_VARIANT   : ${FBGEMM_BUILD_VARIANT}"
+@@ -101,8 +120,7 @@
+ endif()
+ 
+ # Declare CMake project
+-project(
+-  fbgemm_gpu
++project(fbgemm_gpu
+   VERSION 1.4.0
+   LANGUAGES ${project_languages})
+ 
+@@ -112,6 +130,13 @@
+ # PyTorch Dependencies Setup
+ include(${CMAKEMODULES}/PyTorchSetup.cmake)
+ 
++add_compile_options("-I${CMAKE_SOURCE_DIR}")
++add_compile_options("-I${TORCH_API_INCLUDE_DIR}")
++add_compile_options("-I${TORCH_INCLUDE_DIR}")
++add_compile_options("-I${ATEN_SRC_DIR}")
++add_compile_options("-I${CMAKE_BINARY_DIR}")
++add_compile_options("-I${CMAKE_SOURCE_DIR}")
++
+ # CUDA Setup
+ include(${CMAKEMODULES}/CudaSetup.cmake)
+ 
+@@ -121,6 +146,23 @@
+ # Load gpu_cpp_library()
+ include(${CMAKEMODULES}/GpuCppLibrary.cmake)
+ 
++if (LINUX AND USE_CUDA)
++  add_compile_options(-I${CUDA_TOOLKIT_TARGET_INCLUDE})
++  add_compile_options(-I${TORCH_API_INCLUDE_DIR})
++  add_compile_options(-I${TORCH_INCLUDE_DIR})
++  add_compile_options(-I${CMAKE_BINARY_DIR})
++  add_compile_options(-I${CMAKE_SOURCE_DIR})
++  add_compile_options(-I${ATEN_SRC_DIR})
++endif()
++
++if (NOT DEFINED Python3_EXECUTABLE)
++  find_package(Python3 COMPONENTS Interpreter)
++  if (NOT Python3_FOUND)
++    set(Python3_EXECUTABLE "python3")
++  endif()
++endif()
++
++message(STATUS "Python3_EXECUTABLE: ${Python3_EXECUTABLE}")
+ 
+ ################################################################################
+ # Source Includes
+@@ -158,7 +200,6 @@
+ # Target: `fbgemm`
+ include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/Fbgemm.cmake)
+ 
+-
+ ################################################################################
+ # TBE Code Generation
+ ################################################################################
+@@ -172,11 +213,11 @@
+ 
+   BLOCK_PRINT(
+     "Running code generation script ..."
+-    "${PYTHON_EXECUTABLE} ${SCRIPT} --opensource ${rocm_flag}"
++    "${Python3_EXECUTABLE} ${SCRIPT} --opensource ${rocm_flag}"
+   )
+ 
+   execute_process(
+-    COMMAND "${PYTHON_EXECUTABLE}" ${SCRIPT} "--opensource" ${rocm_flag})
++    COMMAND "${Python3_EXECUTABLE}" ${SCRIPT} "--opensource" ${rocm_flag})
+ endmacro()
+ 
+ foreach(script
+@@ -233,7 +274,7 @@
+   # and print the desired variable to stdout
+   execute_process(
+     COMMAND
+-      "${PYTHON_EXECUTABLE}"
++      "${Python3_EXECUTABLE}"
+       -c
+       "exec(open('${genfiles_script}').read()); print(';'.join(${variable_name}))"
+     WORKING_DIRECTORY
+@@ -248,7 +289,7 @@
+   # Exit if executing the script fails
+   if(NOT "${resvar}" EQUAL "0")
+     message(ERROR
+-      "Failed to execute Python (${PYTHON_EXECUTABLE})\n"
++      "Failed to execute Python (${Python3_EXECUTABLE})\n"
+       "Result: ${resvar}\n"
+       "Error: ${errvar}\n")
+   endif()
+@@ -297,3 +338,4 @@
+   # Build FBGEMM_GPU
+   include(FbgemmGpu.cmake)
+ endif()
++
+--- third_party/fbgemm/src/UtilsAvx512.cc.orig	2026-03-27 08:25:09.338536950 -0400
++++ third_party/fbgemm/src/UtilsAvx512.cc	2026-03-29 10:00:03.506662243 -0400
+@@ -921,13 +921,17 @@
+     int mrem = 16) {
+   __m512i r[2], d[2];
+   // Zero out r[] to avoid `may be used uninitialized` compilation error
++  d[0] = _mm512_setzero_si512();
++  d[1] = _mm512_setzero_si512();
+   r[0] = _mm512_setzero_si512();
+   r[1] = _mm512_setzero_si512();
++
+   int i = 0;
+   for (; (i + 1) * 16 <= mrem * 2; i++) {
+     // normal load
+     r[i] = _mm512_loadu_si512(reinterpret_cast<const __m512i*>(src + i * 16));
+   }
++
+   if (i * 16 < mrem * 2) {
+     __mmask16 mask_mrem_v = (1ULL << (mrem * 2 - i * 16)) - 1;
+     r[i] = _mm512_maskz_loadu_epi32(mask_mrem_v, src + i * 16);
+--- third_party/fmt/CMakeLists.txt.orig	2026-03-27 08:27:11.417486043 -0400
++++ third_party/fmt/CMakeLists.txt	2026-03-29 10:00:03.507354777 -0400
+@@ -1,4 +1,4 @@
+-cmake_minimum_required(VERSION 3.8...3.28)
++cmake_minimum_required(VERSION 3.20)
+ 
+ # Fallback for using newer policies on CMake <3.12.
+ if (${CMAKE_VERSION} VERSION_LESS 3.12)
+@@ -166,7 +166,7 @@
+ option(FMT_INSTALL "Generate the install target." ${FMT_MASTER_PROJECT})
+ option(FMT_TEST "Generate the test target." ${FMT_MASTER_PROJECT})
+ option(FMT_FUZZ "Generate the fuzz target." OFF)
+-option(FMT_CUDA_TEST "Generate the cuda-test target." OFF)
++option(FMT_CUDA_TEST "Generate the cuda-test target." ON)
+ option(FMT_OS "Include OS-specific APIs." ON)
+ option(FMT_MODULE "Build a module instead of a traditional library." OFF)
+ option(FMT_SYSTEM_HEADERS "Expose headers with marking them as system." OFF)
+@@ -222,12 +222,9 @@
+ endif ()
+ 
+ if (CMAKE_CXX_COMPILER_ID MATCHES "GNU")
+-  set(PEDANTIC_COMPILE_FLAGS -pedantic-errors -Wall -Wextra -pedantic
+-      -Wold-style-cast -Wundef
+-      -Wredundant-decls -Wwrite-strings -Wpointer-arith
++  set(PEDANTIC_COMPILE_FLAGS -Wall -Wextra -Wredundant-decls
++      -Wwrite-strings -Wpointer-arith
+       -Wcast-qual -Wformat=2 -Wmissing-include-dirs
+-      -Wcast-align
+-      -Wctor-dtor-privacy -Wdisabled-optimization
+       -Winvalid-pch -Woverloaded-virtual
+       -Wconversion -Wundef
+       -Wno-ctor-dtor-privacy -Wno-format-nonliteral)
+@@ -250,7 +247,7 @@
+         set(PEDANTIC_COMPILE_FLAGS ${PEDANTIC_COMPILE_FLAGS} -Wnull-dereference)
+       endif ()
+   endif ()
+-  set(WERROR_FLAG -Werror)
++  set(WERROR_FLAG "")
+ endif ()
+ 
+ if (CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+@@ -262,7 +259,7 @@
+     set(PEDANTIC_COMPILE_FLAGS ${PEDANTIC_COMPILE_FLAGS}
+         -Wzero-as-null-pointer-constant)
+   endif ()
+-  set(WERROR_FLAG -Werror)
++  set(WERROR_FLAG "")
+ endif ()
+ 
+ if (MSVC)
+--- third_party/FP16/CMakeLists.txt.orig	2026-03-27 08:24:56.245893000 -0400
++++ third_party/FP16/CMakeLists.txt	2026-03-29 10:00:03.507681191 -0400
+@@ -1,4 +1,4 @@
+-CMAKE_MINIMUM_REQUIRED(VERSION 2.8.12 FATAL_ERROR)
++CMAKE_MINIMUM_REQUIRED(VERSION 3.6.1 FATAL_ERROR)
+ 
+ INCLUDE(GNUInstallDirs)
+ 
+--- third_party/gloo/cmake/Dependencies.cmake.orig	2026-03-27 08:27:11.468111561 -0400
++++ third_party/gloo/cmake/Dependencies.cmake	2026-03-29 10:00:03.507949213 -0400
+@@ -125,7 +125,7 @@
+     include_directories(SYSTEM ${NCCL_INCLUDE_DIRS})
+     list(APPEND gloo_cuda_DEPENDENCY_LIBS ${NCCL_LIBRARIES} dl rt)
+   else()
+-    find_package(nccl REQUIRED)
++    find_package(NCCL REQUIRED)
+     if(NCCL_FOUND)
+       include_directories(SYSTEM ${NCCL_INCLUDE_DIRS})
+       list(APPEND gloo_cuda_DEPENDENCY_LIBS ${NCCL_LIBRARIES} dl rt)
+--- third_party/gloo/CMakeLists.txt.orig	2026-03-27 08:27:11.467822541 -0400
++++ third_party/gloo/CMakeLists.txt	2026-03-30 12:35:58.803907255 -0400
+@@ -1,7 +1,9 @@
+-cmake_minimum_required(VERSION 3.18 FATAL_ERROR)
++cmake_minimum_required(VERSION 3.20 FATAL_ERROR)
+ 
+ project(gloo CXX C)
+ 
++cmake_policy(SET CMP0077 NEW)
++
+ set(GLOO_VERSION_MAJOR 0)
+ set(GLOO_VERSION_MINOR 5)
+ set(GLOO_VERSION_PATCH 0)
+@@ -22,26 +24,70 @@
+ 
+ # Option defaults (so they can be overwritten before declaring the option)
+ set(USE_REDIS_DEFAULT OFF)
++
++if (LINUX)
++  set(USE_IBVERBS_DEFAULT ON CACHE BOOL "USE_IBVERBS_DEFAULT" FORCE)
++  set(USE_NCCL_DEFAULT ON CACHE BOOL "USE_NCCL_DEFAULT" FORCE)
++  message(STATUS "gloo: GLOO USE_IBVERBS_DEFAULT: ${USE_IBVERBS_DEFAULT}")
++  message(STATUS "gloo: GLOO USE_NCCL_DEFAULT: ${USE_NCCL_DEFAULT}")
++else()
+ set(USE_IBVERBS_DEFAULT OFF)
+ set(USE_NCCL_DEFAULT OFF)
++endif()
++
+ set(USE_RCCL_DEFAULT OFF)
++
++if (LINUX OR APPLE)
++  option(USE_LIBUV ON)
++  option(USE_LIBUV_DEFAULT ON)
++  option(USE_TCP_OPENSSL_LINK_DEFAULT True)
++  option(USE_TCP_OPENSSL_LOAD_DEFAULT False)
++
++  set(USE_LIBUV ON CACHE BOOL "USE_LIBUV" FORCE)
++  set(USE_LIBUV_DEFAULT ON CACHE BOOL "USE_LIBUV_DEFAULT" FORCE)
++  set(USE_TCP_OPENSSL_LINK_DEFAULT True CACHE BOOL "USE_TCP_OPENSSL_LINK_DEFAULT" FORCE)
++  set(USE_TCP_OPENSSL_LOAD_DEFAULT False CACHE BOOL "USE_TCP_OPENSSL_LOAD_DEFAULT" FORCE)
++else()
++  option(USE_LIBUV OFF)
+ set(USE_LIBUV_DEFAULT OFF)
+-set(USE_TCP_OPENSSL_LINK_DEFAULT OFF)
+-set(USE_TCP_OPENSSL_LOAD_DEFAULT OFF)
++  set(USE_TCP_OPENSSL_LINK_DEFAULT False)
++  set(USE_TCP_OPENSSL_LOAD_DEFAULT False)
++endif()
++
++message(STATUS "USE_LIBUV: ${USE_LIBUV}")
++message(STATUS "USE_LIBUV_DEFAULT: ${USE_LIBUV_DEFAULT}")
++message(STATUS "USE_TCP_OPENSSL_LINK_DEFAULT: ${USE_TCP_OPENSSL_LINK_DEFAULT}")
++message(STATUS "USE_TCP_OPENSSL_LOAD_DEFAULT: ${USE_TCP_OPENSSL_LOAD_DEFAULT}")
+ 
+ # Options
+ option(USE_REDIS "Support using Redis for rendezvous" ${USE_REDIS_DEFAULT})
+ option(USE_IBVERBS "Support ibverbs transport" ${USE_IBVERBS_DEFAULT})
+-option(USE_NCCL "Support using NCCL for local collectives" ${USE_NCCL_DEFAULT})
++
++if (USE_CUDA)
++  option(USE_NCCL "Support using NCCL for local collectives" ON)
++  set(USE_NCCL ON CACHE BOOL "USE_NCCL" FORCE)
++  message(STATUS "gloo: USE_NCCL: ${USE_NCCL}")
++else()
++  option(USE_NCCL "Support using NCCL for local collectives" OFF)
++  set(USE_NCCL OFF CACHE BOOL "USE_NCCL" FORCE)
++  message(STATUS "gloo: USE_NCCL: ${USE_NCCL}")
++endif()
++
+ option(USE_RCCL "Support using RCCL for local collectives" ${USE_RCCL_DEFAULT})
+ option(USE_LIBUV "Build libuv transport" ${USE_LIBUV_DEFAULT})
+-option(USE_TCP_OPENSSL_LINK "Build TCP-TLS transport with dynamically linked OpenSSL (Linux only)" ${USE_TCP_OPENSSL_LINK_DEFAULT})
+-option(USE_TCP_OPENSSL_LOAD "Build TCP-TLS transport with OpenSSL dynamically loaded during runtime (Linux only)" ${USE_TCP_OPENSSL_LOAD_DEFAULT})
+-if(${USE_TCP_OPENSSL_LINK} AND ${USE_TCP_OPENSSL_LOAD})
++# option(USE_TCP_OPENSSL_LINK "Build TCP-TLS transport with dynamically linked OpenSSL (Linux only)" True)
++# option(USE_TCP_OPENSSL_LOAD "Build TCP-TLS transport with OpenSSL dynamically loaded during runtime (Linux only)" False)
++if(USE_TCP_OPENSSL_LINK AND USE_TCP_OPENSSL_LOAD)
+   message(FATAL_ERROR "USE_TCP_OPENSSL_LINK and USE_TCP_OPENSSL_LOAD are mutually exclusive")
+ endif()
+-option(USE_CUDA "Build with CUDA support" OFF)
++
++if (USE_CUDA)
++  option(GLOO_USE_CUDA_TOOLKIT "Build CUDA with FindCUDATookit.cmake and enable_language(CUDA)" ON)
++  set(GLOO_USE_CUDA_TOOLKIT ON CACHE BOOL "GLOO_USE_CUDA_TOOLKIT" FORCE)
++else()
+ option(GLOO_USE_CUDA_TOOLKIT "Build CUDA with FindCUDATookit.cmake and enable_language(CUDA)" OFF)
++endif()
++
+ option(GLOO_USE_TORCH_DTYPES "Build CUDA kernels with pytorch dtypes" 0)
+ 
+ if(MSVC)
+@@ -95,18 +141,22 @@
+ endif()
+ 
+ # Add install targets by default (override from parent project)
+-set(GLOO_INSTALL ON CACHE BOOL "")
++set(GLOO_INSTALL ON CACHE BOOL "Install GLOO." FORCE)
+ mark_as_advanced(GLOO_INSTALL)
+ 
+ # Build shared or static libraries (override from parent project)
+ if(BUILD_SHARED_LIBS)
+-  set(GLOO_STATIC_OR_SHARED SHARED CACHE STRING "")
+-  message(STATUS "Gloo build as SHARED library")
+-else()
+-  set(GLOO_STATIC_OR_SHARED STATIC CACHE STRING "")
+-  message(STATUS "Gloo build as STATIC library")
++  set(GLOO_STATIC_OR_SHARED SHARED CACHE STRING "" FORCE)
++  message(STATUS "GLOO build as SHARED library")
+ endif()
+-mark_as_advanced(GLOO_STATIC_OR_SHARED)
++if (NOT BUILD_SHARED_LIBS)
++  set(GLOO_STATIC_OR_SHARED STATIC CACHE STRING "" FORCE)
++  message(STATUS "GLOO build as STATIC library")
++endif()
++
++message(STATUS "gloo/gloo: BUILD_SHARED_LIBS: ${BUILD_SHARED_LIBS}")
++message(STATUS "gloo/gloo: GLOO_INSTALL: ${GLOO_INSTALL}")
++message(STATUS "gloo/gloo: GLOO_STATIC_OR_SHARED: ${GLOO_STATIC_OR_SHARED}")
+ 
+ # Process dependencies
+ include(cmake/Dependencies.cmake)
+--- third_party/gloo/gloo/CMakeLists.txt.orig	2026-03-27 08:27:11.468346293 -0400
++++ third_party/gloo/gloo/CMakeLists.txt	2026-03-31 16:25:24.258935484 -0400
+@@ -4,6 +4,28 @@
+ # GLOO_HDRS is the list of header files that we need to install.
+ set(GLOO_HDRS)
+ 
++include(FindPackageHandleStandardArgs)
++
++if (USE_CUDA)
++  set(GLOO_USE_CUDA_TOOLKIT True)
++else()
++  set(GLOO_USE_CUDA_TOOLKIT False)
++endif()
++
++message(STATUS "gloo/gloo: GLOO_USE_CUDA_TOOLKIT: ${GLOO_USE_CUDA_TOOLKIT}")
++message(STATUS "gloo/gloo: USE_CUDA: ${USE_CUDA}")
++message(STATUS "gloo/gloo: USE_NCCL: ${USE_NCCL}")
++
++if (USE_NCCL)
++  find_package(NCCL)
++  if (NOT NCCL_FOUND)
++    message(WARNING "gloo/gloo: NCCL was requested but was not found.")
++  else()
++    message(STATUS "gloo/gloo: Found NCCL.")
++    message(STATUS "gloo/gloo: Found NCCL_LIBRARY: ${NCCL_LIBRARY}")
++  endif()
++endif()
++
+ # Compiled sources in root directory
+ list(APPEND GLOO_SRCS
+   "${CMAKE_CURRENT_SOURCE_DIR}/algorithm.cc"
+@@ -76,8 +98,8 @@
+ # Compile TCP transport only on Linux (it uses epoll(2))
+ if(${CMAKE_SYSTEM_NAME} STREQUAL "Linux")
+   set(GLOO_HAVE_TRANSPORT_TCP 1)
+-  if(${USE_TCP_OPENSSL_LINK} OR ${USE_TCP_OPENSSL_LOAD})
+-    find_package(OpenSSL 1.1 REQUIRED EXACT)
++  if(USE_TCP_OPENSSL_LINK OR USE_TCP_OPENSSL_LOAD)
++    find_package(OpenSSL REQUIRED)
+     set(GLOO_HAVE_TRANSPORT_TCP_TLS 1)
+   else()
+     set(GLOO_HAVE_TRANSPORT_TCP_TLS 0)
+@@ -103,12 +125,15 @@
+ 
+ add_subdirectory(common)
+ add_subdirectory(mpi)
++
+ if(USE_CUDA AND USE_NCCL)
+   add_subdirectory(nccl)
+ endif()
++
+ if(USE_ROCM AND USE_RCCL)
+   add_subdirectory(nccl)
+ endif()
++
+ add_subdirectory(rendezvous)
+ add_subdirectory(transport)
+ 
+@@ -127,35 +152,58 @@
+ 
+ # Write configuration header.
+ # Set variables so macros have GLOO_ prefix.
+-set(GLOO_USE_CUDA ${USE_CUDA})
+-set(GLOO_USE_NCCL ${USE_NCCL})
+-set(GLOO_USE_ROCM ${USE_ROCM})
+-set(GLOO_USE_RCCL ${USE_RCCL})
+-set(GLOO_USE_REDIS ${USE_REDIS})
+-set(GLOO_USE_IBVERBS ${USE_IBVERBS})
+-set(GLOO_USE_MPI ${USE_MPI})
+-set(GLOO_USE_AVX ${USE_AVX})
+-set(GLOO_USE_LIBUV ${USE_LIBUV})
++set(GLOO_USE_CUDA ON CACHE BOOL "GLOO_USE_CUDA" FORCE)
++set(GLOO_USE_NCCL ON CACHE BOOL "GLOO_USE_NCCL" FORCE)
++set(GLOO_USE_ROCM OFF CACHE BOOL "GLOO_USE_ROCM" FORCE)
++set(GLOO_USE_RCCL OFF CACHE BOOL "GLOO_USE_RCCL" FORCE)
++set(GLOO_USE_REDIS OFF CACHE BOOL "GLOO_USE_REDIS" FORCE)
++set(GLOO_USE_IBVERBS ON CACHE BOOL "GLOO_USE_IBVERBS" FORCE)
++set(GLOO_USE_MPI ON CACHE BOOL "GLOO_USE_MPI" FORCE)
++set(GLOO_USE_AVX ON CACHE BOOL "GLOO_USE_AVX" FORCE)
++set(GLOO_USE_LIBUV ON CACHE BOOL "GLOO_USE_LIBUV" FORCE)
++
++
++message(STATUS "GLOO_USE_CUDA: ${GLOO_USE_CUDA}")
++message(STATUS "GLOO_USE_NCCL: ${GLOO_USE_NCCL}")
++message(STATUS "GLOO_USE_ROCM: ${GLOO_USE_ROCM}")
++message(STATUS "GLOO_USE_RCCL: ${GLOO_USE_RCCL}")
++message(STATUS "GLOO_USE_REDIS: ${GLOO_USE_REDIS}")
++message(STATUS "GLOO_USE_IBVERBS: ${GLOO_USE_IBVERBS}")
++message(STATUS "GLOO_USE_MPI: ${GLOO_USE_MPI}")
++message(STATUS "GLOO_USE_AVX: ${GLOO_USE_AVX}")
++message(STATUS "GLOO_USE_LIBUV: ${GLOO_USE_LIBUV}")
++
+ configure_file(config.h.in config.h)
+ 
+-add_library(gloo ${GLOO_STATIC_OR_SHARED} ${GLOO_SRCS})
++add_library(gloo SHARED ${GLOO_SRCS})
++
+ if(USE_CUDA)
+-  if(GLOO_USE_CUDA_TOOLKIT)
+     enable_language(CUDA)
+-    add_library(gloo_cuda ${GLOO_STATIC_OR_SHARED} ${GLOO_CUDA_SRCS})
++  if(GLOO_USE_CUDA_TOOLKIT)
++    add_library(gloo_cuda SHARED ${GLOO_CUDA_SRCS})
+   else()
+-    cuda_add_library(gloo_cuda ${GLOO_CUDA_SRCS} ${GLOO_STATIC_OR_SHARED})
++    cuda_add_library(gloo_cuda ${GLOO_CUDA_SRCS} SHARED)
+   endif()
+   target_link_libraries(gloo_cuda gloo ${gloo_cuda_DEPENDENCY_LIBS})
++  target_link_libraries(gloo_cuda cuda)
++  target_link_libraries(gloo_cuda nccl)
++  target_link_libraries(gloo_cuda ${CUDA_CUDART_LIBRARY_PATH})
+ endif()
++
+ if(USE_ROCM)
+   gloo_hip_add_library(gloo_hip ${GLOO_HIP_SRCS})
+   target_link_libraries(gloo_hip gloo)
+ endif()
++
+ if(USE_LIBUV)
+   target_link_libraries(gloo PRIVATE uv_a)
+ endif()
++
+ if(USE_TCP_OPENSSL_LINK)
++  find_package(OpenSSL REQUIRED)
++  if (NOT OpenSSL_FOUND)
++    message(FATAL_ERROR "Could not find OpenSSL.")
++  endif()
+   target_compile_definitions(gloo PRIVATE USE_TCP_OPENSSL_LINK)
+   target_link_libraries(gloo PRIVATE OpenSSL::SSL OpenSSL::Crypto)
+ elseif(USE_TCP_OPENSSL_LOAD)
+--- third_party/gloo/gloo/cuda_allreduce_ring_chunked.cc.orig	2026-03-27 08:27:11.469695019 -0400
++++ third_party/gloo/gloo/cuda_allreduce_ring_chunked.cc	2026-04-01 06:54:56.031598910 -0400
+@@ -6,8 +6,9 @@
+  * LICENSE file in the root directory of this source tree.
+  */
+ 
++#include "c10/util/Half.h"
++#include "c10/util/BFloat16.h"
+ #include "gloo/cuda_allreduce_ring_chunked.h"
+-
+ #include "gloo/cuda_collectives_device.h"
+ #include "gloo/cuda_collectives_host.h"
+ #include "gloo/cuda_private.h"
+@@ -364,10 +365,7 @@
+ INSTANTIATE_TEMPLATE(float);
+ INSTANTIATE_TEMPLATE(double);
+ INSTANTIATE_TEMPLATE(float16);
+-
+-#if GLOO_USE_TORCH_DTYPES
+ INSTANTIATE_TEMPLATE(c10::BFloat16);
+ INSTANTIATE_TEMPLATE(c10::Half);
+-#endif
+ 
+ } // namespace gloo
+--- third_party/gloo/gloo/nccl/nccl.cuh.orig	2026-03-27 08:27:11.471404081 -0400
++++ third_party/gloo/gloo/nccl/nccl.cuh	2026-03-27 08:27:11.471404081 -0400
+@@ -0,0 +1,230 @@
++/**
++ * Copyright (c) 2017-present, Facebook, Inc.
++ * All rights reserved.
++ *
++ * This source code is licensed under the BSD-style license found in the
++ * LICENSE file in the root directory of this source tree.
++ */
++
++#pragma once
++
++#include <nccl.h>
++#include <memory>
++#include <string>
++#include <vector>
++
++#include "gloo/common/logging.h"
++#include "gloo/cuda.h"
++#include "gloo/types.h"
++
++namespace gloo {
++namespace nccl {
++
++#define NCCL_CHECK(condition)          \
++  do {                                 \
++    ncclResult_t status = (condition); \
++    GLOO_ENFORCE_EQ(                   \
++        status,                        \
++        ncclSuccess,                   \
++        " ",                           \
++        "Error at: ",                  \
++        __FILE__,                      \
++        __LINE__,                      \
++        ": ",                          \
++        ncclGetErrorString(status));   \
++  } while (0)
++
++#define NCCL_VERSION_MIN(major, minor, patch) \
++  ((NCCL_MAJOR > major) ||                    \
++   ((NCCL_MAJOR == major) &&                  \
++    ((NCCL_MINOR > minor) ||                  \
++     ((NCCL_MINOR == minor) && (NCCL_PATCH >= patch)))))
++
++template <typename T>
++struct NCCLElement {
++  NCCLElement(
++      CudaDevicePointer<T> srcParam,
++      CudaStream& srcStreamParam,
++      CudaDevicePointer<T> dstParam,
++      CudaStream& dstStreamParam)
++      : src(std::move(srcParam)),
++        srcStream(srcStreamParam),
++        dst(std::move(dstParam)),
++        dstStream(dstStreamParam),
++        device(src.getDeviceID()) {
++    GLOO_ENFORCE_EQ(
++        src.getCount(),
++        dst.getCount(),
++        "NCCL source and destination must be the same size");
++    GLOO_ENFORCE_EQ(
++        src.getDeviceID(),
++        dst.getDeviceID(),
++        "NCCL source and destination must be on same device");
++  }
++
++  CudaDevicePointer<T> src;
++  CudaStream& srcStream;
++  CudaDevicePointer<T> dst;
++  CudaStream& dstStream;
++  const int device;
++};
++
++template <typename T>
++class NCCLExecution {
++ public:
++  /* implicit */ NCCLExecution(std::vector<NCCLElement<T>>&& elements);
++  NCCLExecution(NCCLExecution&&) = default;
++  ~NCCLExecution() noexcept(false);
++
++  std::vector<int> getDevices() const;
++  std::string getKey() const;
++
++  std::vector<NCCLElement<T>> elements;
++  std::vector<cudaEvent_t> ncclEvents;
++};
++
++template <typename T>
++class NCCLContext;
++
++template <typename T>
++class NCCLOp {
++ public:
++  explicit NCCLOp(NCCLExecution<T>&& execution);
++  NCCLOp(NCCLOp&&) = default;
++  virtual ~NCCLOp() = default;
++
++  // Kick off the operation
++  virtual void runAsync() = 0;
++
++  // Wait for the operation to complete
++  virtual void wait();
++
++ protected:
++  // Run the NCCL operation
++  template <typename F>
++  void runNCCL(F&& f);
++
++  NCCLExecution<T> execution_;
++  std::shared_ptr<NCCLContext<T>> context_;
++};
++
++template <typename T>
++ncclRedOp_t toReductionOp(const CudaReductionFunction<T>* fn) {
++  switch (fn->type()) {
++    case SUM:
++      return ncclSum;
++    case PRODUCT:
++      return ncclProd;
++    case MAX:
++      return ncclMax;
++    case MIN:
++      return ncclMin;
++    default:
++      GLOO_ENFORCE(false, "NCCL does not support reduction type ", fn->type());
++  }
++}
++
++template <typename T>
++class ReduceOp : public NCCLOp<T> {
++ public:
++  ReduceOp(
++      NCCLExecution<T>&& execution,
++      const CudaReductionFunction<T>* fn,
++      const int root)
++      : NCCLOp<T>(std::move(execution)), op_(toReductionOp(fn)), root_(root) {
++    for (const auto& element : execution.elements) {
++      GLOO_ENFORCE_EQ(
++          element.src.getCount(),
++          element.dst.getCount(),
++          "NCCL source and destination must be the same size");
++    }
++  }
++
++  void runAsync() override;
++
++ protected:
++  const ncclRedOp_t op_;
++  const int root_;
++};
++
++template <typename T>
++class AllreduceOp : public NCCLOp<T> {
++ public:
++  AllreduceOp(NCCLExecution<T>&& execution, const CudaReductionFunction<T>* fn)
++      : NCCLOp<T>(std::move(execution)), op_(toReductionOp(fn)) {
++    for (const auto& element : execution.elements) {
++      GLOO_ENFORCE_EQ(
++          element.src.getCount(),
++          element.dst.getCount(),
++          "NCCL source and destination must be the same size");
++    }
++  }
++
++  void runAsync() override;
++
++ protected:
++  const ncclRedOp_t op_;
++};
++
++template <typename T>
++class ReduceScatterOp : public NCCLOp<T> {
++ public:
++  ReduceScatterOp(
++      NCCLExecution<T>&& execution,
++      const CudaReductionFunction<T>* fn)
++      : NCCLOp<T>(std::move(execution)), op_(toReductionOp(fn)) {
++    for (const auto& element : execution.elements) {
++      GLOO_ENFORCE_EQ(
++          element.src.getCount() / execution.elements.size(),
++          element.dst.getCount(),
++          "NCCL source must be ",
++          execution.elements.size(),
++          " times as big as the destination");
++    }
++  }
++
++  void runAsync() override;
++
++ protected:
++  const ncclRedOp_t op_;
++};
++
++template <typename T>
++class BroadcastOp : public NCCLOp<T> {
++ public:
++  explicit BroadcastOp(NCCLExecution<T>&& execution, int root)
++      : NCCLOp<T>(std::move(execution)), root_(root) {
++    for (const auto& element : execution.elements) {
++      GLOO_ENFORCE_EQ(
++          element.src.getCount(),
++          element.dst.getCount(),
++          "NCCL source and destination must be the same size");
++    }
++  }
++
++  void runAsync() override;
++
++ protected:
++  const int root_;
++};
++
++template <typename T>
++class AllgatherOp : public NCCLOp<T> {
++ public:
++  explicit AllgatherOp(NCCLExecution<T>&& execution)
++      : NCCLOp<T>(std::move(execution)) {
++    for (const auto& element : execution.elements) {
++      GLOO_ENFORCE_EQ(
++          element.src.getCount(),
++          element.dst.getCount() / execution.elements.size(),
++          "NCCL destination must be ",
++          execution.elements.size(),
++          " times as big as the source");
++    }
++  }
++
++  void runAsync() override;
++};
++
++} // namespace nccl
++} // namespace gloo
+--- third_party/gloo/gloo/nccl/nccl.cu.orig	2026-03-27 08:27:11.471404081 -0400
++++ third_party/gloo/gloo/nccl/nccl.cu	2026-03-30 18:15:28.463005587 -0400
+@@ -6,7 +6,9 @@
+  * LICENSE file in the root directory of this source tree.
+  */
+ 
+-#include "gloo/nccl/nccl.h"
++#include <c10/util/Half.h>
++#include <c10/util/BFloat16.h>
++#include "gloo/nccl/nccl.cuh"
+ 
+ #include <algorithm>
+ #include <unordered_map>
+@@ -181,6 +183,18 @@
+   static const ncclDataType_t type = ncclDouble;
+ };
+ 
++template <>
++class ncclTypeWrapper<c10::Half> {
++ public:
++  static const ncclDataType_t type = ncclHalf;
++};
++
++template <>
++class ncclTypeWrapper<c10::BFloat16> {
++ public:
++  static const ncclDataType_t type = ncclHalf;
++};
++
+ template <typename T>
+ NCCLOp<T>::NCCLOp(NCCLExecution<T>&& execution)
+     : execution_(std::move(execution)), context_(getNcclContext(execution_)) {}
+@@ -359,6 +373,8 @@
+ DEFINE_NCCL_TYPES_AND_OPS(float16);
+ DEFINE_NCCL_TYPES_AND_OPS(float);
+ DEFINE_NCCL_TYPES_AND_OPS(double);
++DEFINE_NCCL_TYPES_AND_OPS(c10::Half);
++DEFINE_NCCL_TYPES_AND_OPS(c10::BFloat16);
+ 
+ } // namespace nccl
+ } // namespace gloo
+--- third_party/gloo/gloo/test/CMakeLists.txt.orig	2026-03-27 08:27:11.471600756 -0400
++++ third_party/gloo/gloo/test/CMakeLists.txt	2026-03-29 10:00:03.508847309 -0400
+@@ -1,4 +1,4 @@
+-find_package(OpenSSL 1.1.1 EXACT)
++find_package(OpenSSL REQUIRED)
+ 
+ set(GLOO_TEST_SRCS
+   "${CMAKE_CURRENT_SOURCE_DIR}/allgather_test.cc"
+--- third_party/gloo/gloo/test/cuda_allreduce_test.cc.orig	2026-03-27 08:27:11.471942062 -0400
++++ third_party/gloo/gloo/test/cuda_allreduce_test.cc	2026-03-31 22:45:00.820518060 -0400
+@@ -57,6 +57,10 @@
+   }
+ };
+ 
++template class gloo::AllReduceRingChunked<float>;
++template class gloo::AllReduceRingChunked<c10::float16>;
++template class gloo::AllReduceRingChunked<c10::Half>;
++
+ static std::function<Func> allreduceRing =
+     [](std::shared_ptr<::gloo::Context>& context,
+        std::vector<float*> ptrs,
+@@ -92,7 +96,7 @@
+        int count,
+        std::vector<cudaStream_t> streams) {
+       return std::unique_ptr<::gloo::Algorithm>(
+-          new ::gloo::CudaAllreduceRingChunked<float16>(
++          new ::gloo::CudaAllreduceRingChunked<c10::float16>(
+               context, ptrs, count, streams));
+     };
+ 
+--- third_party/ideep/mkl-dnn/cmake/blas.cmake.orig	2026-03-27 08:28:06.976706117 -0400
++++ third_party/ideep/mkl-dnn/cmake/blas.cmake	2026-03-29 10:00:03.509109271 -0400
+@@ -19,14 +19,21 @@
+ if(blas_cmake_included)
+     return()
+ endif()
++
+ set(blas_cmake_included true)
+ include("cmake/options.cmake")
+ 
++message(STATUS "_DNNL_USE_MKL: ${_DNNL_USE_MKL}")
++
+ # Retains existing functionality of _DNNL_USE_MKL
+ if(_DNNL_USE_MKL)
+     set(DNNL_BLAS_VENDOR "MKL")
+ endif()
+ 
++if (APPLE AND ${CMAKE_SYSTEM_NAME} STREQUAL "Darwin")
++  set(DNNL_BLAS_VENDOR "OPENBLAS")
++endif()
++
+ if(DNNL_BLAS_VENDOR STREQUAL "NONE")
+     return()
+ endif()
+@@ -69,16 +76,26 @@
+     endif()
+ endif()
+ 
+-find_package(BLAS REQUIRED)
++find_package(OpenBLAS REQUIRED)
++
++message(STATUS "BLAS_FOUND: ${BLAS_FOUND}")
+ 
+ if(BLAS_FOUND)
+      set(CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} ${BLAS_LINKER_FLAGS}")
++    if (APPLE AND ${CMAKE_SYSTEM_NAME} STREQUAL "Darwin")
++      set(BLAS_COMPILER_FLAGS -I${OpenBLAS_INCLUDE_DIR})
++      list(APPEND EXTRA_SHARED_LIBS ${OpenBLAS_LIB})
++    else()
+      list(APPEND EXTRA_SHARED_LIBS BLAS::BLAS)
++    endif()
+ 
+      # Check that the BLAS library supports the CBLAS interface.
+      set(CMAKE_REQUIRED_LIBRARIES "${BLAS_LINKER_FLAGS};${BLAS_LIBRARIES}")
+      set(CMAKE_REQUIRED_FLAGS "${BLAS_COMPILER_FLAGS}")
+ 
++     message(STATUS "CMAKE_REQUIRED_LIBRARIES: ${CMAKE_REQUIRED_LIBRARIES}")
++     message(STATUS "CMAKE_REQUIRED_FLAGS: ${CMAKE_REQUIRED_FLAGS}")
++
+      # Find and include  accompanying cblas.h
+      list(GET BLAS_LIBRARIES 0 FIRST_BLAS_LIB)
+      get_filename_component(BLAS_LIB_DIR ${FIRST_BLAS_LIB} PATH)
+@@ -88,11 +105,18 @@
+      # Check we have a working CBLAS interface
+      unset(CBLAS_WORKS CACHE)
+      check_function_exists(cblas_sgemm CBLAS_WORKS)
++
++     message(STATUS "CBLAS_WORKS: ${CBLAS_WORKS}")
++
+      if(NOT CBLAS_WORKS)
+          message(FATAL_ERROR "BLAS library does not support CBLAS interface.")
+      endif()
+ 
++     unset(BLAS_HAS_SBGEMM CACHE)
+      check_function_exists(cblas_sbgemm BLAS_HAS_SBGEMM)
++
++     message(STATUS "BLAS_HAS_SBGEMM: ${BLAS_HAS_SBGEMM}")
++
+      if(BLAS_HAS_SBGEMM)
+          add_definitions(-DBLAS_HAS_SBGEMM)
+      endif()
+@@ -107,4 +131,8 @@
+      if (DNNL_BLAS_VENDOR STREQUAL "ACCELERATE")
+          add_definitions(-DUSE_ACCELERATE)
+      endif()
++
++     if (DNNL_BLAS_VENDOR STREQUAL "OPENBLAS")
++         add_definitions(-DUSE_OPENBLAS)
++     endif()
+ endif()
+--- third_party/ideep/mkl-dnn/CMakeLists.txt.orig	2026-03-27 08:28:06.974710600 -0400
++++ third_party/ideep/mkl-dnn/CMakeLists.txt	2026-03-29 10:00:03.509470936 -0400
+@@ -14,7 +14,7 @@
+ # limitations under the License.
+ #===============================================================================
+ 
+-cmake_minimum_required(VERSION 3.13)
++cmake_minimum_required(VERSION 3.20)
+ 
+ # CMake minimum required version enables all policies introduced in minimum
+ # version and earlier versions. Policies introduced in future versions
+--- third_party/ideep/mkl-dnn/cmake/platform.cmake.orig	2026-03-27 08:28:06.977706090 -0400
++++ third_party/ideep/mkl-dnn/cmake/platform.cmake	2026-03-29 10:00:03.509657363 -0400
+@@ -55,12 +55,10 @@
+ macro(platform_unix_and_mingw_common_ccxx_flags var)
+     append(${var} "-Wall -Wno-unknown-pragmas")
+     append(${var} "-Wundef")
+-    append_if(DNNL_WERROR ${var} "-Werror")
+-    append(${var} "-fvisibility=internal")
+ endmacro()
+ 
+ macro(platform_unix_and_mingw_common_cxx_flags var)
+-    append(${var} "-fvisibility-inlines-hidden")
++    append(${var} "-Wall -Wno-unknown-pragmas")
+ endmacro()
+ 
+ macro(platform_unix_and_mingw_noexcept_ccxx_flags var)
+--- third_party/kineto/libkineto/CMakeLists.txt.orig	2026-03-27 08:28:07.195333341 -0400
++++ third_party/kineto/libkineto/CMakeLists.txt	2026-03-30 18:49:21.939410466 -0400
+@@ -6,6 +6,7 @@
+ 
+ cmake_minimum_required(VERSION 3.22 FATAL_ERROR)
+ project(kineto VERSION 0.1 LANGUAGES CXX C)
++cmake_policy(SET CMP0148 OLD)
+ 
+ #install libraries into correct locations on all platforms
+ include(GNUInstallDirs)
+@@ -23,7 +24,13 @@
+ endfunction()
+ 
+ set(KINETO_LIBRARY_TYPE "default" CACHE STRING
+-  "Type of library (default, static or shared) to build")
++  "Type of library (default, static or shared) to build" FORCE)
++
++if (LINUX OR APPLE)
++set(KINETO_LIBRARY_TYPE "shared" CACHE STRING
++  "Type of library (default, static or shared) to build" FORCE)
++endif()
++
+ set_property(CACHE KINETO_LIBRARY_TYPE PROPERTY STRINGS default shared static)
+ option(KINETO_BUILD_TESTS "Build kineto unit tests" ON)
+ option(KINETO_BUILD_BENCHMARKS "Build kineto benchmarks" OFF)
+@@ -259,10 +266,15 @@
+       $<BUILD_INTERFACE:${LIBKINETO_INCLUDE_DIR}>)
+ target_link_libraries(kineto_api PRIVATE $<BUILD_INTERFACE:fmt::fmt-header-only>)
+ 
++if (LINUX OR APPLE)
++  set(KINETO_LIBRARY_TYPE "shared")
++  set(BUILD_SHARED_LIBS ON CACHE BOOL "BUILD_SHARED_LIBS" FORCE)
++endif()
++
+ if(KINETO_LIBRARY_TYPE STREQUAL "static")
+   set(BUILD_SHARED_LIBS OFF)
+ elseif(KINETO_LIBRARY_TYPE STREQUAL "shared")
+-  set(BUILD_SHARED_LIBS ON)
++  set (BUILD_SHARED_LIBS ON CACHE BOOL "BUILD_SHARED_LIBS" FORCE)
+   set(WINDOWS_EXPORT_ALL_SYMBOLS ON)
+ elseif(NOT KINETO_LIBRARY_TYPE STREQUAL "default")
+   message(FATAL_ERROR "Unsupported library type ${KINETO_LIBRARY_TYPE}")
+--- third_party/kineto/libkineto/third_party/dynolog/third_party/DCGM/CMakeLists.txt.orig	2026-03-27 08:29:22.251302351 -0400
++++ third_party/kineto/libkineto/third_party/dynolog/third_party/DCGM/CMakeLists.txt	2026-03-29 10:00:03.509964997 -0400
+@@ -101,7 +101,6 @@
+ set(CPACK_DEB_COMPONENT_INSTALL ON)
+ set(CPACK_RPM_COMPONENT_INSTALL ON)
+ 
+-# add_compile_definitions(_GLIBCXX_USE_CXX11_ABI=0)
+ add_compile_definitions(NV_UNIX=1 NV_LINUX=1 _UNIX=1)
+ add_compile_definitions(DRIVER_MAJOR_VERSION="418")
+ add_compile_definitions(DRIVER_VERSION="418")
+--- third_party/kineto/libkineto/third_party/dynolog/third_party/DCGM/cublas_proxy/CMakeLists.txt.orig	2026-03-27 08:29:22.265321800 -0400
++++ third_party/kineto/libkineto/third_party/dynolog/third_party/DCGM/cublas_proxy/CMakeLists.txt	2026-03-29 10:00:03.510092710 -0400
+@@ -19,7 +19,6 @@
+     add_library(${lib_name} SHARED)
+ 
+     target_compile_definitions(${lib_name} PRIVATE CUDA_VERSION_USED=${CUDA_VER})
+-    target_compile_options(${lib_name} PRIVATE -fvisibility=hidden -fvisibility-inlines-hidden)
+     target_link_options(${lib_name} PRIVATE -Wl,--exclude-libs,ALL)
+     target_link_options(${lib_name} PRIVATE -Xlinker --version-script=${CMAKE_CURRENT_SOURCE_DIR}/../cublas_proxy.linux_def)
+ 
+--- third_party/kineto/libkineto/third_party/dynolog/third_party/prometheus-cpp/3rdparty/googletest/googletest/cmake/internal_utils.cmake.orig	2026-03-27 08:29:31.470219172 -0400
++++ third_party/kineto/libkineto/third_party/dynolog/third_party/prometheus-cpp/3rdparty/googletest/googletest/cmake/internal_utils.cmake	2026-03-29 10:00:03.510229040 -0400
+@@ -250,9 +250,9 @@
+ if ("${CMAKE_VERSION}" VERSION_LESS "3.12.0")
+   find_package(PythonInterp)
+ else()
+-  find_package(Python COMPONENTS Interpreter)
+-  set(PYTHONINTERP_FOUND ${Python_Interpreter_FOUND})
+-  set(PYTHON_EXECUTABLE ${Python_EXECUTABLE})
++  find_package(Python3 COMPONENTS Interpreter)
++  set(PYTHONINTERP_FOUND ${Python3_Interpreter_FOUND})
++  set(PYTHON_EXECUTABLE ${Python3_EXECUTABLE})
+ endif()
+ 
+ # cxx_test_with_flags(name cxx_flags libs srcs...)
+--- third_party/kineto/libkineto/third_party/fmt/CMakeLists.txt.orig	2026-03-27 08:29:31.487462453 -0400
++++ third_party/kineto/libkineto/third_party/fmt/CMakeLists.txt	2026-03-29 10:00:03.510357397 -0400
+@@ -1,4 +1,4 @@
+-cmake_minimum_required(VERSION 3.8...3.28)
++cmake_minimum_required(VERSION 3.20)
+ 
+ # Fallback for using newer policies on CMake <3.12.
+ if (${CMAKE_VERSION} VERSION_LESS 3.12)
+@@ -223,12 +223,9 @@
+ endif ()
+ 
+ if (CMAKE_CXX_COMPILER_ID MATCHES "GNU")
+-  set(PEDANTIC_COMPILE_FLAGS -pedantic-errors -Wall -Wextra -pedantic
+-      -Wold-style-cast -Wundef
+-      -Wredundant-decls -Wwrite-strings -Wpointer-arith
++  set(PEDANTIC_COMPILE_FLAGS -Wall -Wextra -Wredundant-decls
++      -Wwrite-strings -Wpointer-arith
+       -Wcast-qual -Wformat=2 -Wmissing-include-dirs
+-      -Wcast-align
+-      -Wctor-dtor-privacy -Wdisabled-optimization
+       -Winvalid-pch -Woverloaded-virtual
+       -Wconversion -Wundef
+       -Wno-ctor-dtor-privacy -Wno-format-nonliteral)
+@@ -251,7 +248,7 @@
+         set(PEDANTIC_COMPILE_FLAGS ${PEDANTIC_COMPILE_FLAGS} -Wnull-dereference)
+       endif ()
+   endif ()
+-  set(WERROR_FLAG -Werror)
++  set(WERROR_FLAG "")
+ endif ()
+ 
+ if (CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+@@ -263,7 +260,7 @@
+     set(PEDANTIC_COMPILE_FLAGS ${PEDANTIC_COMPILE_FLAGS}
+         -Wzero-as-null-pointer-constant)
+   endif ()
+-  set(WERROR_FLAG -Werror)
++  set(WERROR_FLAG "")
+ endif ()
+ 
+ if (MSVC)
+--- third_party/kineto/libkineto/third_party/fmt/test/CMakeLists.txt.orig	2026-03-27 08:29:31.494295570 -0400
++++ third_party/kineto/libkineto/third_party/fmt/test/CMakeLists.txt	2026-03-29 10:00:03.510479454 -0400
+@@ -37,9 +37,6 @@
+   if (FMT_PEDANTIC)
+     target_compile_options(${name} PRIVATE ${PEDANTIC_COMPILE_FLAGS})
+   endif ()
+-  if (FMT_WERROR)
+-    target_compile_options(${name} PRIVATE ${WERROR_FLAG})
+-  endif ()
+   add_test(NAME ${name} COMMAND ${name})
+ endfunction()
+ 
+--- third_party/mimalloc/CMakeLists.txt.orig	2026-03-27 08:29:31.565405745 -0400
++++ third_party/mimalloc/CMakeLists.txt	2026-03-29 10:00:03.510624932 -0400
+@@ -1,4 +1,4 @@
+-cmake_minimum_required(VERSION 3.18)
++cmake_minimum_required(VERSION 3.20)
+ project(libmimalloc C CXX)
+ 
+ set(CMAKE_C_STANDARD 11)
+@@ -67,7 +67,11 @@
+     src/stats.c
+     src/prim/prim.c)
+ 
+-set(mi_cflags "")
++list (APPEND mi_cflags ${CMAKE_C_FLAGS})
++if (MI_USE_CXX)
++  list (APPEND mi_cflags ${CMAKE_CXX_FLAGS})
++endif()
++
+ set(mi_cflags_static "")            # extra flags for a static library build
+ set(mi_cflags_dynamic "")           # extra flags for a shared-object library build
+ set(mi_libraries "")
+@@ -163,12 +167,14 @@
+   if (MI_CLANG_CL)
+     list(APPEND mi_cflags -W)
+   else()
+-    list(APPEND mi_cflags -Wall -Wextra -Wpedantic)
++    list(APPEND mi_cflags -Wall -Wextra)
+   endif()
+ endif()
++
+ if(CMAKE_C_COMPILER_ID MATCHES "GNU")
+     list(APPEND mi_cflags -Wall -Wextra)
+ endif()
++
+ if(CMAKE_C_COMPILER_ID MATCHES "Intel")
+     list(APPEND mi_cflags -Wall)
+ endif()
+@@ -402,7 +408,7 @@
+ 
+ # Compiler flags
+ if(CMAKE_C_COMPILER_ID MATCHES "AppleClang|Clang|GNU" AND NOT MI_CLANG_CL)
+-  list(APPEND mi_cflags -Wno-unknown-pragmas -fvisibility=hidden)
++  list(APPEND mi_cflags -Wno-unknown-pragmas)
+   if(NOT MI_USE_CXX)
+     list(APPEND mi_cflags -Wstrict-prototypes)
+   endif()
+--- third_party/NNPACK/CMakeLists.txt.orig	2026-03-27 08:24:56.277892129 -0400
++++ third_party/NNPACK/CMakeLists.txt	2026-03-29 10:00:03.510788020 -0400
+@@ -1,4 +1,4 @@
+-CMAKE_MINIMUM_REQUIRED(VERSION 2.8.12 FATAL_ERROR)
++CMAKE_MINIMUM_REQUIRED(VERSION 3.6.1 FATAL_ERROR)
+ 
+ INCLUDE(GNUInstallDirs)
+ INCLUDE(CheckCSourceCompiles)
+@@ -6,6 +6,9 @@
+ # ---[ Project and semantic versioning.
+ PROJECT(NNPACK C CXX ASM)
+ 
++# Python old CMake policy
++cmake_policy(SET CMP0148 OLD)
++
+ # ---[ Options.
+ SET(NNPACK_BACKEND "auto" CACHE STRING "Backend for micro-kernels implementation")
+ SET_PROPERTY(CACHE NNPACK_BACKEND PROPERTY STRINGS auto psimd scalar)
+--- third_party/onnx/CMakeLists.txt.orig	2026-03-27 08:30:01.963579076 -0400
++++ third_party/onnx/CMakeLists.txt	2026-03-29 10:00:03.510941158 -0400
+@@ -1,6 +1,7 @@
+ # Minimum CMake required
+-cmake_minimum_required(VERSION 3.18)
++cmake_minimum_required(VERSION 3.20)
+ include(cmake/Utils.cmake)
++
+ # Set default build type
+ if(NOT CMAKE_BUILD_TYPE)
+   message(STATUS "Build type not set - defaulting to Release")
+@@ -13,6 +14,11 @@
+ endif()
+ cmake_policy(SET CMP0063 NEW)
+ cmake_policy(SET CMP0074 NEW)
++cmake_policy(SET CMP0148 OLD)
++
++if (LINUX OR APPLE)
++  set(BUILD_SHARED_LIBS ON)
++endif()
+ 
+ if(NOT BUILD_SHARED_LIBS)
+   # by default, cmake builds static libraries
+@@ -30,6 +36,7 @@
+ endif()
+ 
+ option(ONNX_BUILD_PYTHON "Build Python binaries" ${ONNX_BUILD_PYTHON_DEFAULT})
++option(ONNX_BUILD_SHARED_LIBS "Build ONNX shared libraries" ${BUILD_SHARED_LIBS})
+ option(ONNX_BUILD_CUSTOM_PROTOBUF "Build and use ONNX's own protobuf" OFF)
+ option(ONNX_USE_PROTOBUF_SHARED_LIBS "Build ONNX using protobuf shared library." OFF)
+ option(ONNX_GEN_PB_TYPE_STUBS "Generate protobuf python type stubs" ON)
+@@ -142,7 +149,7 @@
+ endif()
+ 
+ if(NOT ONNX_BUILD_CUSTOM_PROTOBUF)
+-if((ONNX_USE_LITE_PROTO AND TARGET protobuf::libprotobuf-lite) OR ((NOT ONNX_USE_LITE_PROTO) AND TARGET protobuf::libprotobuf))
++if (ONNX_USE_LITE_PROTO AND TARGET protobuf::libprotobuf-lite)
+   # Sometimes we need to use protoc compiled for host architecture while linking
+   # libprotobuf against target architecture. See https://github.com/caffe2/caffe
+   # 2/blob/96f35ad75480b25c1a23d6e9e97bccae9f7a7f9c/cmake/ProtoBuf.cmake#L92-L99
+@@ -152,56 +159,83 @@
+   else()
+     set(ONNX_PROTOC_EXECUTABLE $<TARGET_FILE:protobuf::protoc>)
+   endif()
++  message(STATUS "ONNX_USE_LITE_PROTO: ${ONNX_USE_LITE_PROTO}")
++  message(STATUS "ONNX_PROTOC_EXECUTABLE: ${ONNX_PROTOC_EXECUTABLE}")
+ else()
+   # Customized version of find Protobuf. We need to avoid situations mentioned
+   # in https://github.com/caffe2/caffe2/blob/b7d983f255ef5496474f1ea188edb5e0ac4
+   # 42761/cmake/ProtoBuf.cmake#L82-L92 The following section is stolen from
+   # cmake/ProtoBuf.cmake in Caffe2
++
++  message(STATUS "Searching for system PROTOC_EXECUTABLE.")
+   find_program(Protobuf_PROTOC_EXECUTABLE
+                NAMES protoc
++               HINTS /usr/bin/protoc
++               PATHS /usr/bin/protoc
+                DOC "The Google Protocol Buffers Compiler")
+ 
++  message(STATUS "Protobuf_PROTOC_EXECUTABLE: ${Protobuf_PROTOC_EXECUTABLE}")
++
+   # Only if protoc was found, seed the include directories and libraries. We
+   # assume that protoc is installed at PREFIX/bin. We use get_filename_component
+   # to resolve PREFIX.
+   if(Protobuf_PROTOC_EXECUTABLE)
+     set(ONNX_PROTOC_EXECUTABLE ${Protobuf_PROTOC_EXECUTABLE})
++    message(STATUS "ONNX_PROTOC_EXECUTABLE: ${ONNX_PROTOC_EXECUTABLE}")
++
+     get_filename_component(_PROTOBUF_INSTALL_PREFIX
+                            ${Protobuf_PROTOC_EXECUTABLE} DIRECTORY)
+     get_filename_component(_PROTOBUF_INSTALL_PREFIX
+                            ${_PROTOBUF_INSTALL_PREFIX}/.. REALPATH)
+     find_library(Protobuf_PROTOC_LIBRARY
+                  NAMES protoc
+-                 PATHS ${_PROTOBUF_INSTALL_PREFIX}/${CMAKE_INSTALL_LIBDIR}
+-                 NO_DEFAULT_PATH)
++                 PATHS /usr/lib64
++                 ${_PROTOBUF_INSTALL_PREFIX}/${CMAKE_INSTALL_LIBDIR})
++    message(STATUS "Protobuf_PROTOC_LIBRARY: ${Protobuf_PROTOC_LIBRARY}")
++
+     if(ONNX_USE_LITE_PROTO)
+       find_library(Protobuf_LITE_LIBRARY
+         NAMES protobuf-lite
+-        PATHS ${_PROTOBUF_INSTALL_PREFIX}/${CMAKE_INSTALL_LIBDIR}
+-        NO_DEFAULT_PATH)
++        PATHS /usr/lib64 /usr/lib
++        ${_PROTOBUF_INSTALL_PREFIX}/${CMAKE_INSTALL_LIBDIR})
++      message(STATUS "Protobuf_LIBRARY: ${Protobuf_LIBRARY}")
+     else()
+       find_library(Protobuf_LIBRARY
+         NAMES protobuf
+-        PATHS ${_PROTOBUF_INSTALL_PREFIX}/${CMAKE_INSTALL_LIBDIR}
+-        NO_DEFAULT_PATH)
++        PATHS /usr/lib64 /usr/lib
++        ${_PROTOBUF_INSTALL_PREFIX}/${CMAKE_INSTALL_LIBDIR})
++      message(STATUS "Protobuf_LIBRARY: ${Protobuf_LIBRARY}")
+     endif(ONNX_USE_LITE_PROTO)
+     find_path(Protobuf_INCLUDE_DIR google/protobuf/service.h
+-              PATHS ${_PROTOBUF_INSTALL_PREFIX}/include
+-              NO_DEFAULT_PATH)
++              HINTS /usr/include
++              PATHS /usr/include
++              ${_PROTOBUF_INSTALL_PREFIX}/include)
+     if(ONNX_USE_PROTOBUF_SHARED_LIBS)
+       set(Protobuf_USE_STATIC_LIBS OFF)
+     else()
+       set(Protobuf_USE_STATIC_LIBS ON)
+     endif()
++
+     find_package(Protobuf)
++    message(STATUS "Protobuf_FOUND: ${Protobuf_FOUND}")
++    message(STATUS "PROTOBUF_DIR: ${PROTOBUF_DIR}")
++    message(STATUS "PROTOBUF_INCLUDE_DIR: ${PROTOBUF_INCLUDE_DIR}")
++    message(STATUS "Protobuf_LIBRARY: ${Protobuf_LIBRARY}")
++    message(STATUS "Protobuf_VERSION: ${Protobuf_VERSION}")
++
+     if(Protobuf_FOUND)
+       set(PROTOBUF_DIR "${_PROTOBUF_INSTALL_PREFIX}")
+       set(PROTOBUF_INCLUDE_DIR "${_PROTOBUF_INSTALL_PREFIX}/include")
+       set(Build_Protobuf OFF)
+       if("${Protobuf_VERSION}" VERSION_GREATER_EQUAL "4.22.0")
+         # There are extra dependencies for protobuf.
++        if (APPLE)
+         find_package(absl REQUIRED)
+         find_package(utf8_range REQUIRED)
++        else()
++          find_package(abseil-cpp-devel REQUIRED)
++          find_package(utf8proc-devel REQUIRED)
++        endif()
+         message(STATUS "absl_VERSION: ${absl_VERSION}")
+         set(protobuf_ABSL_USED_TARGETS
+           absl::absl_check
+@@ -296,15 +330,6 @@
+   message(STATUS "Protobuf_VERSION: ${Protobuf_VERSION}")
+ endif()
+ 
+-# abseil build would fail if ONNX_WERROR is on.
+-if(ONNX_WERROR)
+-  if(MSVC)
+-    add_compile_options("/WX")
+-  else()
+-    add_compile_options("-Werror")
+-  endif()
+-endif()
+-
+ # function(RELATIVE_PROTOBUF_GENERATE_CPP SRCS HDRS ROOT_DIR) from https://githu
+ # b.com/tensorflow/tensorflow/blob/d2c3b873c6f8ff999a2e4ee707a84ff00d9c15a5/tens
+ # orflow/contrib/cmake/tf_core_framework.cmake to solve the problem that
+@@ -319,7 +344,7 @@
+   endif()
+ 
+   # Add ONNX_API prefix to protobuf classes and methods in all cases
+-  set(ONNX_DLLEXPORT_STR "dllexport_decl=ONNX_API:")
++  set(ONNX_DLLEXPORT_STR "")
+ 
+   set(${SRCS})
+   set(${HDRS})
+@@ -370,9 +395,11 @@
+     if(ONNX_ML)
+       list(APPEND GEN_PROTO_ARGS -m)
+     endif()
++
+     if(ONNX_USE_LITE_PROTO)
+       list(APPEND GEN_PROTO_ARGS -l)
+     endif()
++
+     if(ONNX_VERIFY_PROTO3)
+         if(NOT ONNX_PROTOC_EXECUTABLE)
+           message(FATAL_ERROR "Protobuf compiler not found")
+@@ -381,19 +408,28 @@
+         list(APPEND GEN_PROTO_ARGS "${ONNX_PROTOC_EXECUTABLE}")
+     endif()
+ 
++    message(STATUS "Generating Protobuf file ${GENERATED_PROTO}")
++    message(STATUS "OUTPUT_PROTO_DIR: ${OUTPUT_PROTO_DIR}")
++    message(STATUS "PYTHON_EXECUTABLE: ${PYTHON_EXECUTABLE}")
++    message(STATUS "GEN_PROTO_PY: ${GEN_PROTO_PY}")
++    message(STATUS "GEN_PROTO_ARGS: ${GEN_PROTO_ARGS}")
++    message(STATUS "INFILE: ${INFILE}")
++    message(STATUS "Running ${GEN_PROTO_PY} on ${INFILE}")
++
+     add_custom_command(OUTPUT "${GENERATED_PROTO}"
+                        COMMAND Python3::Interpreter "${GEN_PROTO_PY}"
+                                ARGS ${GEN_PROTO_ARGS}
+                        DEPENDS ${INFILE}
+                        COMMENT "Running gen_proto.py on ${INFILE}"
+                        VERBATIM)
+-    message("Generated: ${GENERATED_PROTO}")
++    message(STATUS "Generated: ${GENERATED_PROTO}")
+     set(PROTOC_ARGS
+         ${GENERATED_PROTO}
+         -I
+         ${CMAKE_CURRENT_BINARY_DIR}
+         --cpp_out
+         ${ONNX_DLLEXPORT_STR}${CMAKE_CURRENT_BINARY_DIR})
++
+     if(ONNX_BUILD_PYTHON)
+       list(APPEND PROTOC_ARGS --python_out)
+       if(ONNX_GEN_PB_TYPE_STUBS)
+@@ -402,9 +438,13 @@
+         list(APPEND PROTOC_ARGS ${CMAKE_CURRENT_BINARY_DIR})
+       endif()
+     endif()
++
+     if(NOT ONNX_PROTOC_EXECUTABLE)
+       message(FATAL_ERROR "Protobuf compiler not found")
+     endif()
++
++    message(STATUS "ONNX_PROTO_POST_BUILD_SCRIPT: ${ONNX_PROTO_POST_BUILD_SCRIPT}")
++
+     if(ONNX_PROTO_POST_BUILD_SCRIPT)
+       add_custom_command(
+         OUTPUT "${OUTPUT_PB_SRC}" "${OUTPUT_PB_HEADER}"
+@@ -491,11 +531,14 @@
+     set(ONNX_API_DEFINE "-DONNX_API=")
+   endif()
+ else()
+-  # On non-Windows, hide all symbols we don't need
+-  set(ONNX_API_DEFINE "-DONNX_API=__attribute__\(\(__visibility__\(\"default\"\)\)\)")
+-  set_target_properties(onnx_proto PROPERTIES CXX_VISIBILITY_PRESET hidden)
+-  set_target_properties(onnx_proto PROPERTIES VISIBILITY_INLINES_HIDDEN 1)
++  set(ONNX_API_DEFINE "-DONNX_API=")
++  if (LINUX)
++    message(STATUS "Not setting -fvisibility-inlines-hidden on Linux.")
++  elseif (APPLE AND ${CMAKE_SYSTEM_NAME} STREQUAL "Darwin")
++    message(STATUS "Not setting -fvisibility-inlines-hidden on MacOS.")
+ endif()
++endif()
++
+ target_compile_definitions(onnx_proto PRIVATE ${ONNX_API_DEFINE})
+ target_compile_features(onnx_proto PUBLIC cxx_std_${CMAKE_CXX_STANDARD})
+ 
+@@ -534,8 +577,6 @@
+ if(ONNX_BUILD_PYTHON)
+   Python3_add_library(onnx_cpp2py_export MODULE WITH_SOABI "${ONNX_ROOT}/onnx/cpp2py_export.cc")
+   set_target_properties(onnx_cpp2py_export PROPERTIES PREFIX "")
+-  set_target_properties(onnx_cpp2py_export PROPERTIES CXX_VISIBILITY_PRESET hidden)
+-  set_target_properties(onnx_cpp2py_export PROPERTIES VISIBILITY_INLINES_HIDDEN ON)
+   set_target_properties(onnx_cpp2py_export
+                         PROPERTIES LIBRARY_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR})
+   target_include_directories(onnx_cpp2py_export PRIVATE
+@@ -560,6 +601,19 @@
+     "${pybind11_INCLUDE_DIRS}"
+     "${Python3_INCLUDE_DIRS}")
+ 
++  if (${CMAKE_CXX_COMPILER_ID} MATCHES "Clang")
++    message(STATUS "CMAKE_C_FLAGS: ${CMAKE_C_FLAGS}")
++    message(STATUS "CMAKE_CXX_FLAGS: ${CMAKE_CXX_FLAGS}")
++    if (NOT ${CMAKE_C_FLAGS} STREQUAL "")
++      string(REPLACE "-fcolor-diagnostics" "" CMAKE_C_FLAGS ${CMAKE_C_FLAGS})
++    endif()
++    if (NOT ${CMAKE_CXX_FLAGS} STREQUAL "")
++      string(REPLACE "-fcolor-diagnostics" "" CMAKE_CXX_FLAGS ${CMAKE_CXX_FLAGS})
++    endif()
++    string(APPEND CMAKE_C_FLAGS "-fno-color-diagnostics")
++    string(APPEND CMAKE_CXX_FLAGS "-fno-color-diagnostics")
++  endif()
++
+   if(APPLE)
+     set_target_properties(onnx_cpp2py_export
+                           PROPERTIES LINK_FLAGS "-undefined dynamic_lookup")
+--- third_party/onnx/cmake/summary.cmake.orig	2026-03-27 08:30:01.965582337 -0400
++++ third_party/onnx/cmake/summary.cmake	2026-03-29 10:00:03.511140813 -0400
+@@ -21,6 +21,7 @@
+   message(STATUS "  ONNX NAMESPACE                    : ${ONNX_NAMESPACE}")
+   message(STATUS "  ONNX_USE_LITE_PROTO               : ${ONNX_USE_LITE_PROTO}")
+   message(STATUS "  USE_PROTOBUF_SHARED_LIBS          : ${ONNX_USE_PROTOBUF_SHARED_LIBS}")
++  message(STATUS "  ONNX_PROTO_POST_BUILD_SCRIPT      : ${ONNX_PROTO_POST_BUILD_SCRIPT}")
+   message(STATUS "  ONNX_DISABLE_EXCEPTIONS           : ${ONNX_DISABLE_EXCEPTIONS}")
+   message(STATUS "  ONNX_DISABLE_STATIC_REGISTRATION  : ${ONNX_DISABLE_STATIC_REGISTRATION}")
+   message(STATUS "  ONNX_WERROR                       : ${ONNX_WERROR}")
+--- third_party/onnx/onnx/gen_proto.py.orig	2026-03-27 08:30:02.111402175 -0400
++++ third_party/onnx/onnx/gen_proto.py	2026-03-29 10:00:03.511235341 -0400
+@@ -1,5 +1,3 @@
+-#!/usr/bin/env python
+-
+ # SPDX-License-Identifier: Apache-2.0
+ from __future__ import annotations
+ 
+--- third_party/onnx/third_party/pybind11/docs/benchmark.py.orig	2026-03-27 08:30:05.706745300 -0400
++++ third_party/onnx/third_party/pybind11/docs/benchmark.py	2026-03-29 10:00:03.511351936 -0400
+@@ -79,7 +79,7 @@
+         n1 = dt.datetime.now()
+         os.system(
+             "g++ -Os -shared -rdynamic -undefined dynamic_lookup "
+-            "-fvisibility=hidden -std=c++14 test.cpp -I include "
++            "-std=c++14 test.cpp -I include "
+             "-I /System/Library/Frameworks/Python.framework/Headers -o test.so"
+         )
+         n2 = dt.datetime.now()
+--- third_party/onnx/third_party/pybind11/pybind11/setup_helpers.py.orig	2026-03-27 08:30:05.711477153 -0400
++++ third_party/onnx/third_party/pybind11/pybind11/setup_helpers.py	2026-03-29 10:00:03.511465027 -0400
+@@ -149,7 +149,6 @@
+         if WIN:
+             cflags += ["/EHsc", "/bigobj"]
+         else:
+-            cflags += ["-fvisibility=hidden"]
+             env_cflags = os.environ.get("CFLAGS", "")
+             env_cppflags = os.environ.get("CPPFLAGS", "")
+             c_cpp_flags = shlex.split(env_cflags) + shlex.split(env_cppflags)
+--- third_party/onnx/tools/gen_coverage_report.py.orig	2026-03-27 08:30:02.120826057 -0400
++++ third_party/onnx/tools/gen_coverage_report.py	2026-03-29 10:00:03.511573375 -0400
+@@ -1,4 +1,4 @@
+-#!/usr/bin/env python
++#!/usr/bin/python3
+ 
+ # Copyright (c) ONNX Project Contributors
+ #
+--- third_party/onnx/tools/protoc-gen-mypy.py.orig	2026-03-27 08:30:02.120826057 -0400
++++ third_party/onnx/tools/protoc-gen-mypy.py	2026-03-29 10:00:03.511665913 -0400
+@@ -1,7 +1,3 @@
+-#!/usr/bin/env python
+-
+-# Copyright (c) ONNX Project Contributors
+-
+ # Copyright (c) ONNX Project Contributors
+ #
+ # SPDX-License-Identifier: Apache-2.0
+--- third_party/onnx/tools/protoc-gen-mypy.sh.in.orig	2026-03-27 08:30:02.120826057 -0400
++++ third_party/onnx/tools/protoc-gen-mypy.sh.in	2026-03-29 10:00:03.511761500 -0400
+@@ -1,4 +1,26 @@
+-#!/usr/bin/env bash
++#!/bin/bash
++
+ DIR="$( cd "$( dirname "${BASH_SOURCE[0]}" )" >/dev/null 2>&1 && pwd )"
+ # use Python3_EXECUTABLE from CMake to get the right python to execute
+ "@Python3_EXECUTABLE@" -u "$DIR"/protoc-gen-mypy.py
++
++onnx_top="`dirname ${DIR}`"
++onnx_dir="${ONNX_TOP}/onnx"
++
++python3 -u "$DIR"/protoc-gen-mypy.py
++
++for file in \
++  onnx-data_onnx_torch.pb.h \
++  onnx-data.pb.h \
++  onnx-ml.pb.h \
++  onnx_onnx_torch-ml.pb.h \
++  onnx-operators-ml.pb.h \
++  onnx-operators_onnx_torch-ml.pb.h
++do
++  if [ -e ${onnx_dir}/${file} ] ; then
++    cp -fp "${onnx_dir}/${file}" "${onnx_dir}/${file}.orig"
++    sed -i 's#ONNX_API ##g' "${onnx_dir}/${file}"
++    touch -r "${onnx_dir}/${file}.orig" -acm "${onnx_dir}/${file}"
++  fi
++done
++
+--- third_party/psimd/CMakeLists.txt.orig	2026-03-27 08:30:08.996387820 -0400
++++ third_party/psimd/CMakeLists.txt	2026-03-29 10:00:03.511843570 -0400
+@@ -1,4 +1,4 @@
+-CMAKE_MINIMUM_REQUIRED(VERSION 2.8.12 FATAL_ERROR)
++CMAKE_MINIMUM_REQUIRED(VERSION 3.20 FATAL_ERROR)
+ 
+ INCLUDE(GNUInstallDirs)
+ 
+--- third_party/pybind11/docs/benchmark.py.orig	2026-03-27 08:30:09.016692483 -0400
++++ third_party/pybind11/docs/benchmark.py	2026-03-29 10:00:03.511932648 -0400
+@@ -79,7 +79,7 @@
+         n1 = dt.datetime.now()
+         os.system(
+             "g++ -Os -shared -rdynamic -undefined dynamic_lookup "
+-            "-fvisibility=hidden -std=c++14 test.cpp -I include "
++            "-std=c++14 test.cpp -I include "
+             "-I /System/Library/Frameworks/Python.framework/Headers -o test.so"
+         )
+         n2 = dt.datetime.now()
+--- third_party/pybind11/pybind11/setup_helpers.py.orig	2026-03-27 08:30:09.022590480 -0400
++++ third_party/pybind11/pybind11/setup_helpers.py	2026-03-29 10:00:03.512043009 -0400
+@@ -149,7 +149,6 @@
+         if WIN:
+             cflags += ["/EHsc", "/bigobj"]
+         else:
+-            cflags += ["-fvisibility=hidden"]
+             env_cflags = os.environ.get("CFLAGS", "")
+             env_cppflags = os.environ.get("CPPFLAGS", "")
+             c_cpp_flags = shlex.split(env_cflags) + shlex.split(env_cppflags)
+--- third_party/sleef/CMakeLists.txt.orig	2026-03-27 08:30:09.054035405 -0400
++++ third_party/sleef/CMakeLists.txt	2026-03-29 10:00:03.512192969 -0400
+@@ -6,12 +6,12 @@
+ # Options
+ 
+ option(SLEEF_BUILD_STATIC_TEST_BINS "Build statically linked test executables" OFF)
+-option(SLEEF_ENABLE_LTO "Enable LTO on GCC or ThinLTO on clang" OFF)
++option(SLEEF_ENABLE_LTO "Enable LTO on GCC or ThinLTO on clang" ON)
+ option(SLEEF_BUILD_LIBM "libsleef will be built." ON)
+ option(SLEEF_BUILD_DFT "libsleefdft will be built." OFF)
+ option(SLEEF_BUILD_QUAD "libsleefquad will be built." OFF)
+ option(SLEEF_BUILD_GNUABI_LIBS "libsleefgnuabi will be built." ON)
+-option(SLEEF_BUILD_SCALAR_LIB "libsleefscalar will be built." OFF)
++option(SLEEF_BUILD_SCALAR_LIB "libsleefscalar will be built." ON)
+ option(SLEEF_BUILD_TESTS "Tests will be built." ON)
+ option(SLEEF_BUILD_BENCH "Bench will be built." OFF)
+ option(SLEEF_BUILD_BENCH_REF "Benchmark script for reference (e.g. system libm) will be built." OFF)
+@@ -19,7 +19,7 @@
+ 
+ option(SLEEF_TEST_ALL_IUT "Perform tests on implementations with all vector extensions" OFF)
+ option(SLEEF_SHOW_CONFIG "Show SLEEF configuration status messages." ON)
+-option(SLEEF_SHOW_ERROR_LOG "Show cmake error log." OFF)
++option(SLEEF_SHOW_ERROR_LOG "Show cmake error log." ON)
+ option(SLEEF_ASAN "Enable address sanitizing on all targets." OFF)
+ 
+ option(SLEEF_ENFORCE_TESTER "Build fails if tester is not available" OFF)
+@@ -32,8 +32,13 @@
+ option(SLEEF_DISABLE_MPFR "Disable testing with the MPFR library" OFF)
+ option(SLEEF_DISABLE_SSL "Disable testing with the SSL library" OFF)
+ 
++if (APPLE)
+ option(SLEEF_ENABLE_CUDA "Enable CUDA" OFF)
+-option(SLEEF_ENABLE_CXX "Enable C++" OFF)
++else()
++  option(SLEEF_ENABLE_CUDA "Enable CUDA" ON)
++endif()
++
++option(SLEEF_ENABLE_CXX "Enable C++" ON)
+ 
+ option(SLEEF_BUILD_WITH_LIBM "build libsleef with libm, can turn off on Windows to solve mutiple math functions issue." ON)
+ 
+@@ -152,13 +157,77 @@
+ enable_testing()
+ 
+ if (SLEEF_ENABLE_CXX)
++  message(STATUS "SLEEF_ENABLE_CXX: ${SLEEF_ENABLE_CXX}")
+   enable_language(CXX)
+ endif()
+ 
+ if (SLEEF_ENABLE_CUDA)
++  message(STATUS "SLEEF_ENABLE_CUDA: ${SLEEF_ENABLE_CUDA}")
+   enable_language(CUDA)
+ endif()
+ 
++if (LINUX)
++  string(REPLACE "-fPIC" "-fno-PIC" CMAKE_C_FLAGS ${CMAKE_C_FLAGS})
++  string(REPLACE "-fpic" "-fno-pic" CMAKE_C_FLAGS ${CMAKE_C_FLAGS})
++  string(REPLACE "-fPIE" "-fno-PIE" CMAKE_C_FLAGS ${CMAKE_C_FLAGS})
++  string(REPLACE "-fpie" "-fno-pie" CMAKE_C_FLAGS ${CMAKE_C_FLAGS})
++  string(REPLACE "-fno-color-diagnostics" "-fno-color-diagnostics -fno-PIC -fno-PIE"
++         CMAKE_C_FLAGS ${CMAKE_C_FLAGS})
++  string(REPLACE "-fno-color-diagnostics" "-fno-color-diagnostics -fno-PIC -fno-PIE"
++         CMAKE_CXX_FLAGS ${CMAKE_CXX_FLAGS})
++  string(REPLACE "-fPIC" "-fno-PIC" CMAKE_CXX_FLAGS ${CMAKE_CXX_FLAGS})
++  string(REPLACE "-fpic" "-fno-pic" CMAKE_CXX_FLAGS ${CMAKE_CXX_FLAGS})
++  string(REPLACE "-fPIE" "-fno-PIE" CMAKE_CXX_FLAGS ${CMAKE_CXX_FLAGS})
++  string(REPLACE "-fpie" "-fno-pie" CMAKE_CXX_FLAGS ${CMAKE_CXX_FLAGS})
++
++  message(STATUS "CMAKE_C_FLAGS: ${CMAKE_C_FLAGS}")
++  message(STATUS "CMAKE_CXX_FLAGS: ${CMAKE_CXX_FLAGS}")
++  message(STATUS "CMAKE_EXE_LINKER_FLAGS: ${CMAKE_EXE_LINKER_FLAGS}")
++  message(STATUS "CMAKE_SHARED_LINKER_FLAGS: ${CMAKE_SHARED_LINKER_FLAGS}")
++  message(STATUS "CMAKE_MODULE_LINKER_FLAGS: ${CMAKE_MODULE_LINKER_FLAGS}")
++endif()
++
++if (APPLE AND ${CMAKE_SYSTEM_NAME} MATCHES "Darwin")
++  string(REPLACE "-fPIC" "-fno-PIC" CMAKE_C_FLAGS ${CMAKE_C_FLAGS})
++  string(REPLACE "-fpic" "-fno-pic" CMAKE_C_FLAGS ${CMAKE_C_FLAGS})
++  string(REPLACE "-fPIE" "-fno-PIE" CMAKE_C_FLAGS ${CMAKE_C_FLAGS})
++  string(REPLACE "-fpie" "-fno-pie" CMAKE_C_FLAGS ${CMAKE_C_FLAGS})
++  string(REPLACE "-fno-color-diagnostics" "-fno-color-diagnostics -fno-PIC -fno-PIE"
++         CMAKE_C_FLAGS ${CMAKE_C_FLAGS})
++  string(REPLACE "-fno-color-diagnostics" "-fno-color-diagnostics -fno-PIC -fno-PIE"
++         CMAKE_CXX_FLAGS ${CMAKE_CXX_FLAGS})
++  string(REPLACE "-fPIC" "-fno-PIC" CMAKE_CXX_FLAGS ${CMAKE_CXX_FLAGS})
++  string(REPLACE "-fpic" "-fno-pic" CMAKE_CXX_FLAGS ${CMAKE_CXX_FLAGS})
++  string(REPLACE "-fPIE" "-fno-PIE" CMAKE_CXX_FLAGS ${CMAKE_CXX_FLAGS})
++  string(REPLACE "-fpie" "-fno-pie" CMAKE_CXX_FLAGS ${CMAKE_CXX_FLAGS})
++
++  string(REPLACE "-Wl,-headerpad_max_install_names" ""
++         CMAKE_C_FLAGS ${CMAKE_C_FLAGS})
++  string(REPLACE "-Wl,-headerpad_max_install_names" ""
++         CMAKE_CXX_FLAGS ${CMAKE_CXX_FLAGS})
++  string(REPLACE "-Wl,-headerpad_max_install_names" ""
++         CMAKE_EXE_LINKER_FLAGS ${CMAKE_EXE_LINKER_FLAGS})
++  string(REPLACE "-Wl,-headerpad_max_install_names" ""
++         CMAKE_SHARED_LINKER_FLAGS ${CMAKE_SHARED_LINKER_FLAGS})
++  string(REPLACE "-Wl,-headerpad_max_install_names" ""
++         CMAKE_MODULE_LINKER_FLAGS ${CMAKE_MODULE_LINKER_FLAGS})
++
++  string(REPLACE "-Wl,-search_paths_first" "" CMAKE_C_FLAGS ${CMAKE_C_FLAGS})
++  string(REPLACE "-Wl,-search_paths_first" "" CMAKE_CXX_FLAGS ${CMAKE_CXX_FLAGS})
++  string(REPLACE "-Wl,-search_paths_first" ""
++         CMAKE_EXE_LINKER_FLAGS ${CMAKE_EXE_LINKER_FLAGS})
++  string(REPLACE "-Wl,-search_paths_first" ""
++         CMAKE_SHARED_LINKER_FLAGS ${CMAKE_SHARED_LINKER_FLAGS})
++  string(REPLACE "-Wl,-search_paths_first" ""
++         CMAKE_MODULE_LINKER_FLAGS ${CMAKE_MODULE_LINKER_FLAGS})
++
++  message(STATUS "CMAKE_C_FLAGS: ${CMAKE_C_FLAGS}")
++  message(STATUS "CMAKE_CXX_FLAGS: ${CMAKE_CXX_FLAGS}")
++  message(STATUS "CMAKE_EXE_LINKER_FLAGS: ${CMAKE_EXE_LINKER_FLAGS}")
++  message(STATUS "CMAKE_SHARED_LINKER_FLAGS: ${CMAKE_SHARED_LINKER_FLAGS}")
++  message(STATUS "CMAKE_MODULE_LINKER_FLAGS: ${CMAKE_MODULE_LINKER_FLAGS}")
++endif()
++
+ # For specifying installation directories
+ include(GNUInstallDirs)
+ 
+@@ -309,6 +378,8 @@
+     COMPONENT sleef_Development
+ )
+ 
++message(STATUS "SLEEF_SHOW_CONFIG: ${SLEEF_SHOW_CONFIG}")
++
+ # Extra messages at configuration time. By default is active, it can be
+ # turned off by invoking cmake with "-DSLEEF_SHOW_CONFIG=OFF".
+ if(SLEEF_SHOW_CONFIG)
+--- third_party/sleef/Configure.cmake.orig	2026-03-27 08:30:09.054035405 -0400
++++ third_party/sleef/Configure.cmake	2026-03-29 10:00:03.512537109 -0400
+@@ -115,6 +115,7 @@
+ 
+   set(CLANG_FLAGS_ENABLE_PURECFMA_SCALAR "-mavx2;-mfma")
+ elseif(SLEEF_TARGET_PROCESSOR MATCHES "aarch64|arm64")
++  message(STATUS "SLEEF Target AArch64.")
+   set(SLEEF_ARCH_AARCH64 ON CACHE INTERNAL "True for Aarch64 architecture.")
+   # Aarch64 requires support for advsimdfma4
+   set(COMPILER_SUPPORTS_ADVSIMD 1)
+@@ -223,14 +224,23 @@
+     if (NOT SLEEF_LLVM_AR_COMMAND)
+       find_program(SLEEF_LLVM_AR_COMMAND "llvm-ar")
+     endif()
++
+     if (SLEEF_LLVM_AR_COMMAND)
+       SET(CMAKE_AR ${SLEEF_LLVM_AR_COMMAND})
+       SET(CMAKE_C_ARCHIVE_CREATE "<CMAKE_AR> rcs <TARGET> <LINK_FLAGS> <OBJECTS>")
+       SET(CMAKE_C_ARCHIVE_FINISH "true")
+     endif(SLEEF_LLVM_AR_COMMAND)
++
++    if (NOT CMAKE_SYSTEM_NAME STREQUAL "Darwin")
+     string(CONCAT FLAGS_OTHERS "-flto=thin")
++    endif()
+   endif(CMAKE_C_COMPILER_ID MATCHES "Clang" AND SLEEF_ENABLE_LTO)
+ 
++  if ("${CMAKE_LINKER_TYPE}" STREQUAL "BFD" OR "${CMAKE_LINKER_TYPE}" STREQUAL "LLD")
++    message(STATUS "Not generating PIE executables for SLEEF with ld.bfd or ld64.lld")
++    string(REPLACE "-Wl,--pic-executable" "" CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS}")
++  endif()
++
+   # Flags for generating inline headers
+   set(FLAG_PREPROCESS "-E")
+   set(FLAG_PRESERVE_COMMENTS "-C")
+@@ -308,6 +318,12 @@
+   set(FLAGS_ENABLE_SVE "${FLAGS_ENABLE_SVE};-fno-tree-vrp")
+ endif()
+ 
++if (CMAKE_C_COMPILER_ID MATCHES "Clang")
++  if (NOT CMAKE_SYSTEM_NAME STREQUAL "Darwin")
++    set(FLAGS_ENABLE_SVE "${FLAGS_ENABLE_SVE}")
++  endif()
++endif()
++
+ if (CMAKE_SYSTEM_PROCESSOR MATCHES "^i.86$" AND CMAKE_C_COMPILER_ID MATCHES "GNU")
+   set(SLEEF_C_FLAGS "${SLEEF_C_FLAGS} -msse2 -mfpmath=sse")
+   set(DFT_C_FLAGS "${DFT_C_FLAGS} -msse2 -mfpmath=sse -m128bit-long-double")
+@@ -326,6 +342,62 @@
+   set(DFT_C_FLAGS "${DFT_C_FLAGS} -fno-shrink-wrap -fno-tree-vrp")
+ endif()
+ 
++string(REPLACE "-fPIC" "-fno-PIC" CMAKE_C_FLAGS ${CMAKE_C_FLAGS})
++string(REPLACE "-fpic" "-fno-pic" CMAKE_C_FLAGS ${CMAKE_C_FLAGS})
++string(REPLACE "-fPIE" "-fno-PIE" CMAKE_C_FLAGS ${CMAKE_C_FLAGS})
++string(REPLACE "-fpie" "-fno-pie" CMAKE_C_FLAGS ${CMAKE_C_FLAGS})
++
++string(REPLACE "-fPIC" "-fno-PIC" CMAKE_CXX_FLAGS ${CMAKE_CXX_FLAGS})
++string(REPLACE "-fpic" "-fno-pic" CMAKE_CXX_FLAGS ${CMAKE_CXX_FLAGS})
++string(REPLACE "-fPIE" "-fno-PIE" CMAKE_CXX_FLAGS ${CMAKE_CXX_FLAGS})
++string(REPLACE "-fpie" "-fno-pie" CMAKE_CXX_FLAGS ${CMAKE_CXX_FLAGS})
++
++string(REPLACE "-fPIC" "-fno-PIC" SLEEF_C_FLAGS ${SLEEF_C_FLAGS})
++string(REPLACE "-fpic" "-fno-pic" SLEEF_C_FLAGS ${SLEEF_C_FLAGS})
++string(REPLACE "-fPIE" "-fno-PIE" SLEEF_C_FLAGS ${SLEEF_C_FLAGS})
++string(REPLACE "-fpie" "-fno-pie" SLEEF_C_FLAGS ${SLEEF_C_FLAGS})
++
++string(REPLACE "-fPIC" "-fno-PIC" DFT_C_FLAGS ${DFT_C_FLAGS})
++string(REPLACE "-fpic" "-fno-pic" DFT_C_FLAGS ${DFT_C_FLAGS})
++string(REPLACE "-fPIE" "-fno-PIE" DFT_C_FLAGS ${DFT_C_FLAGS})
++string(REPLACE "-fpie" "-fno-pie" DFT_C_FLAGS ${DFT_C_FLAGS})
++
++if (APPLE AND ${CMAKE_SYSTEM_NAME} MATCHES "Darwin")
++  string(REPLACE "-Wl,-headerpad_max_install_names" ""
++         CMAKE_C_FLAGS ${CMAKE_C_FLAGS})
++  string(REPLACE "-Wl,-headerpad_max_install_names" ""
++         SLEEF_C_FLAGS ${SLEEF_C_FLAGS})
++  string(REPLACE "-Wl,-headerpad_max_install_names" ""
++         DFT_C_FLAGS ${DFT_C_FLAGS})
++  string(REPLACE "-flto=thin" "" SLEEF_C_FLAGS ${SLEEF_C_FLAGS})
++  string(REPLACE "-flto=thin" "" DFT_C_FLAGS ${DFT_C_FLAGS})
++  string(REPLACE "-Wl,-headerpad_max_install_names" ""
++         CMAKE_CXX_FLAGS ${CMAKE_CXX_FLAGS})
++  string(REPLACE "-Wl,-headerpad_max_install_names" ""
++         CMAKE_EXE_LINKER_FLAGS ${CMAKE_EXE_LINKER_FLAGS})
++  string(REPLACE "-Wl,-headerpad_max_install_names" ""
++         CMAKE_SHARED_LINKER_FLAGS ${CMAKE_SHARED_LINKER_FLAGS})
++  string(REPLACE "-Wl,-headerpad_max_install_names" ""
++         CMAKE_MODULE_LINKER_FLAGS ${CMAKE_MODULE_LINKER_FLAGS})
++
++  string(REPLACE "-Wl,-search_paths_first" "" CMAKE_C_FLAGS ${CMAKE_C_FLAGS})
++  string(REPLACE "-Wl,-search_paths_first" "" CMAKE_CXX_FLAGS ${CMAKE_CXX_FLAGS})
++  string(REPLACE "-Wl,-search_paths_first" ""
++         CMAKE_EXE_LINKER_FLAGS ${CMAKE_EXE_LINKER_FLAGS})
++  string(REPLACE "-Wl,-search_paths_first" ""
++         CMAKE_SHARED_LINKER_FLAGS ${CMAKE_SHARED_LINKER_FLAGS})
++  string(REPLACE "-Wl,-search_paths_first" ""
++         CMAKE_MODULE_LINKER_FLAGS ${CMAKE_MODULE_LINKER_FLAGS})
++
++  message(STATUS "CMAKE_C_FLAGS: ${CMAKE_C_FLAGS}")
++  message(STATUS "CMAKE_CXX_FLAGS: ${CMAKE_CXX_FLAGS}")
++  message(STATUS "SLEEF_C_FLAGS: ${SLEEF_C_FLAGS}")
++  message(STATUS "DFT_C_FLAGS: ${DFT_C_FLAGS}")
++  message(STATUS "CMAKE_EXE_LINKER_FLAGS: ${CMAKE_EXE_LINKER_FLAGS}")
++  message(STATUS "CMAKE_SHARED_LINKER_FLAGS: ${CMAKE_SHARED_LINKER_FLAGS}")
++  message(STATUS "CMAKE_MODULE_LINKER_FLAGS: ${CMAKE_MODULE_LINKER_FLAGS}")
++endif()
++
+ # FEATURE DETECTION
+ 
+ # Long double
+@@ -524,7 +596,11 @@
+ 
+ # SVE
+ 
++if (SLEEF_ARCH_AARCH64 AND CMAKE_SYSTEM_NAME STREQUAL "Darwin")
++  option(SLEEF_DISABLE_SVE "Disable SVE" ON)
++else()
+ option(SLEEF_DISABLE_SVE "Disable SVE" OFF)
++endif()
+ option(SLEEF_ENFORCE_SVE "Build fails if SVE is not supported by the compiler" OFF)
+ 
+ # Darwin does not support SVE yet (see issue #474),
+--- third_party/tensorpipe/cmake/Options.cmake.orig	2026-03-27 08:30:09.078496032 -0400
++++ third_party/tensorpipe/cmake/Options.cmake	2026-03-30 03:09:45.232012880 -0400
+@@ -30,7 +30,11 @@
+ # TODO Add CUDA to this list, in order to fix the TODO below
+ 
+ # TODO: Default to ON if CUDA available.
++if (USE_CUDA)
++  option(TP_USE_CUDA "Enable support for CUDA tensors" ON)
++else()
+ option(TP_USE_CUDA "Enable support for CUDA tensors" OFF)
++endif()
+ 
+ # Optional features
+ option(TP_BUILD_BENCHMARK "Build benchmarks" OFF)
+@@ -40,12 +44,19 @@
+ 
+ # Whether to build a static or shared library
+ if(BUILD_SHARED_LIBS)
+-  set(TP_STATIC_OR_SHARED SHARED CACHE STRING "")
+-else()
+-  set(TP_STATIC_OR_SHARED STATIC CACHE STRING "")
++  set(TP_STATIC_OR_SHARED SHARED CACHE STRING "tensorpipe-shared" FORCE)
++endif()
++
++if (NOT BUILD_SHARED_LIBS)
++  set(TP_STATIC_OR_SHARED STATIC CACHE STRING "tensorpipe-static" FORCE)
+ endif()
+ mark_as_advanced(TP_STATIC_OR_SHARED)
+ 
++message(STATUS "BUILD_SHARED_LIBS: ${BUILD_SHARED_LIBS}")
++message(STATUS "TP_STATIC_OR_SHARED: ${TP_STATIC_OR_SHARED}")
++message(STATUS "TP_BUILD_MISC: ${TP_BUILD_MISC}")
++message(STATUS "TP_BUILD_PYTHON: ${TP_BUILD_PYTHON}")
++
+ # Force to build libuv from the included submodule
+ option(TP_BUILD_LIBUV "Build libuv from source" OFF)
+ 
+--- third_party/tensorpipe/tensorpipe/CMakeLists.txt.orig	2026-03-27 08:30:09.078770205 -0400
++++ third_party/tensorpipe/tensorpipe/CMakeLists.txt	2026-03-30 00:46:14.026133111 -0400
+@@ -190,7 +190,7 @@
+ ## Target
+ 
+ # Add the tensorpipe library target
+-add_library(tensorpipe ${TP_STATIC_OR_SHARED} ${TP_SRCS})
++add_library(tensorpipe SHARED ${TP_SRCS})
+ 
+ # Set target properties
+ if(BUILD_SHARED_LIBS)
+@@ -221,6 +221,11 @@
+ 
+ ## CUDA
+ 
++message(STATUS "tensorpipe/tensorpipe: TP_USE_CUDA: ${TP_USE_CUDA}")
++message(STATUS "tensorpipe/tensorpipe: CUDA_LIBRARIES: ${CUDA_LIBRARIES}")
++message(STATUS "tensorpipe/tensorpipe: CUDA_INCLUDE_DIRS: ${CUDA_INCLUDE_DIRS}")
++message(STATUS "tensorpipe/tensorpipe: BUILD_SHARED_LIBS: ${BUILD_SHARED_LIBS}")
++
+ if(TP_USE_CUDA)
+   # TP_SRCS is the list of source files that we need to build libtensorpipe.
+   set(TP_CUDA_SRCS)
+@@ -295,7 +300,7 @@
+ 
+   configure_file(config_cuda.h.in config_cuda.h)
+ 
+-  add_library(tensorpipe_cuda ${TP_STATIC_OR_SHARED} ${TP_CUDA_SRCS})
++  add_library(tensorpipe_cuda SHARED ${TP_CUDA_SRCS})
+ 
+   if(BUILD_SHARED_LIBS)
+     set_target_properties(tensorpipe_cuda PROPERTIES POSITION_INDEPENDENT_CODE 1)
+--- third_party/tensorpipe/third_party/libuv/CMakeLists.txt.orig	2026-03-27 08:30:17.374559300 -0400
++++ third_party/tensorpipe/third_party/libuv/CMakeLists.txt	2026-03-30 08:52:06.570900894 -0400
+@@ -17,14 +17,15 @@
+ include(GNUInstallDirs)
+ include(CTest)
+ 
+-set(CMAKE_C_VISIBILITY_PRESET hidden)
++set(CMAKE_C_VISIBILITY_PRESET default)
+ set(CMAKE_C_STANDARD_REQUIRED ON)
+ set(CMAKE_C_EXTENSIONS ON)
+ set(CMAKE_C_STANDARD 11)
+ 
+ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
+ 
+-option(LIBUV_BUILD_SHARED "Build shared lib" ON)
++option(LIBUV_BUILD_SHARED "Build libuv shared lib" ON)
++set(LIBUV_BUILD_SHARED ON CACHE BOOL "Build shared libuv" FORCE)
+ 
+ cmake_dependent_option(LIBUV_BUILD_TESTS
+   "Build the unit tests when BUILD_TESTING is enabled and we are the root project" ON
+@@ -451,6 +452,9 @@
+        src/unix/sysinfo-memory.c)
+ endif()
+ 
++message(STATUS "tensorpipe/libuv: LIBUV_BUILD_SHARED: ${LIBUV_BUILD_SHARED}")
++message(STATUS "tensorpipe/libuv: BUILD_SHARED_LIBS: ${BUILD_SHARED_LIBS}")
++
+ if(LIBUV_BUILD_SHARED)
+   add_library(uv SHARED ${uv_sources})
+   target_compile_definitions(uv
+@@ -775,7 +779,7 @@
+ 	DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/libuv
+ 	NAMESPACE libuv::)
+ 
+-if(LIBUV_BUILD_SHARED)
++if (BUILD_SHARED_LIBS)
+   # The version in the filename is mirroring the behaviour of autotools.
+   set_target_properties(uv PROPERTIES
+           VERSION ${UV_VERSION_MAJOR}.0.0
+--- third_party/tensorpipe/third_party/pybind11/docs/benchmark.py.orig	2026-03-27 08:30:17.423219387 -0400
++++ third_party/tensorpipe/third_party/pybind11/docs/benchmark.py	2026-03-29 10:00:03.512795278 -0400
+@@ -79,7 +79,7 @@
+             f.write(codegen(nclasses))
+         n1 = dt.datetime.now()
+         os.system("g++ -Os -shared -rdynamic -undefined dynamic_lookup "
+-            "-fvisibility=hidden -std=c++14 test.cpp -I include "
++            "-std=c++14 test.cpp -I include "
+             "-I /System/Library/Frameworks/Python.framework/Headers -o test.so")
+         n2 = dt.datetime.now()
+         elapsed = (n2 - n1).total_seconds()
+--- third_party/XNNPACK/CMakeLists.txt.orig	2026-03-27 08:24:56.425888105 -0400
++++ third_party/XNNPACK/CMakeLists.txt	2026-03-29 10:00:03.513019973 -0400
+@@ -405,18 +405,22 @@
+ 
+ # ---[ XNNPACK library
+ 
+-IF (NOT DEFINED Python_EXECUTABLE)
+-  find_package(Python COMPONENTS Interpreter)
++IF (NOT DEFINED Python3_EXECUTABLE)
++  find_package(Python3 COMPONENTS Interpreter)
+ 
+-  IF(NOT Python_FOUND)
++  IF(NOT Python3_FOUND)
+     SET(PYTHON_EXECUTABLE "python3")
++  ELSE()
++    SET(PYTHON_EXECUTABLE "${Python3_EXECUTABLE}")
+   ENDIF()
+ ENDIF()
+ 
++message(STATUS "Found PYTHON_EXECUTABLE: ${PYTHON_EXECUTABLE}")
++
+ # Generate and load the micorkernels.cmake files.
+ MESSAGE(STATUS "Generating microkernels.cmake")
+ EXECUTE_PROCESS(
+-  COMMAND "${Python_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tools/update-microkernels.py" --output "${PROJECT_BINARY_DIR}"
++  COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tools/update-microkernels.py" --output "${PROJECT_BINARY_DIR}"
+   RESULT_VARIABLE UPDATE_MICROKERNELS_RESULT
+ )
+ IF(NOT UPDATE_MICROKERNELS_RESULT EQUAL 0)
+@@ -774,7 +778,7 @@
+ FILE(GENERATE OUTPUT "${PROJECT_BINARY_DIR}/prod_microkernel_srcs.txt" CONTENT "${PROD_MICROKERNEL_SRCS_WITH_NEWLINES}")
+ ADD_CUSTOM_COMMAND(
+   OUTPUT "${PROJECT_BINARY_DIR}/build_identifier.c"
+-  COMMAND "${Python_EXECUTABLE}" "scripts/generate-build-identifier.py" --output "${PROJECT_BINARY_DIR}/build_identifier.c" --input_file_list "${PROJECT_BINARY_DIR}/prod_microkernel_srcs.txt"
++  COMMAND "${Python3_EXECUTABLE}" "scripts/generate-build-identifier.py" --output "${PROJECT_BINARY_DIR}/build_identifier.c" --input_file_list "${PROJECT_BINARY_DIR}/prod_microkernel_srcs.txt"
+   DEPENDS "${PROJECT_BINARY_DIR}/prod_microkernel_srcs.txt"
+   WORKING_DIRECTORY ${PROJECT_SOURCE_DIR}
+ )
+--- third_party/XNNPACK/src/configs/gemm-config.c.orig	2026-03-27 08:24:56.446887534 -0400
++++ third_party/XNNPACK/src/configs/gemm-config.c	2026-03-29 10:00:03.513703229 -0400
+@@ -1748,7 +1748,7 @@
+   #if XNN_ARCH_X86 || XNN_ARCH_X86_64
+     const struct xnn_hardware_config* hardware_config = xnn_init_hardware_config();
+     assert(hardware_config != NULL);
+-    #if XNN_ENABLE_AVX512VNNIGFNI
++    #if XNN_ENABLE_AVX512VNNIGFNI && defined(_M_AMD64)
+       // Zen4 has gfni but is slower and 8x16 works better on zen4.  14x16 is faster on Sapphire Rapids
+       if (!XNN_PLATFORM_MOBILE && hardware_config->use_x86_avx512vnnigfni && cpuinfo_get_core(0)->uarch != cpuinfo_uarch_zen4) {
+         qdu8_f32_qb4w_gemm_config.arch = xnn_arch_x86_avx512vnnigfni;
+@@ -1773,7 +1773,7 @@
+         qdu8_f32_qb4w_gemm_config.planes = 2;
+       }
+     #else
+-      {}
++      (void) 0;
+     #endif
+   #endif //XNN_ARCH_X86 || XNN_ARCH_X86_64
+ }
+@@ -2325,7 +2325,7 @@
+   #if XNN_ARCH_X86 || XNN_ARCH_X86_64
+     const struct xnn_hardware_config* hardware_config = xnn_init_hardware_config();
+     assert(hardware_config != NULL);
+-    #if XNN_ENABLE_AVX512VNNIGFNI
++    #if XNN_ENABLE_AVX512VNNIGFNI && defined(_M_AMD64)
+       // Zen4 has gfni but is slower and 8x16 works better on zen4.  14x16 is faster on Sapphire Rapids
+       // TODO(b/361288044): Re-enable once fixed.
+       if (false && !XNN_PLATFORM_MOBILE && hardware_config->use_x86_avx512vnnigfni && cpuinfo_get_core(0)->uarch != cpuinfo_uarch_zen4) {
+--- tools/build_libtorch.py.orig	2026-03-27 08:20:19.703630983 -0400
++++ tools/build_libtorch.py	2026-04-03 14:26:27.895528707 -0400
+@@ -25,10 +25,10 @@
+     options = parser.parse_args()
+ 
+     build_pytorch(
+-        version=None,
++        version='2.11.0+git70d99e9',
+         cmake_python_library=None,
+         build_python=False,
+-        rerun_cmake=options.rerun_cmake,
++        rerun_cmake=False,
+         cmake_only=options.cmake_only,
+         cmake=CMake(),
+     )
+--- tools/build_pytorch_libs.py.orig	2026-03-27 08:20:19.703630983 -0400
++++ tools/build_pytorch_libs.py	2026-04-01 12:27:58.483368157 -0400
+@@ -87,16 +87,21 @@
+     cmake: CMake,
+ ) -> None:
+     my_env = _create_build_env()
+-    if (
+-        not check_negative_env_flag("USE_DISTRIBUTED")
++    if (not check_negative_env_flag("USE_DISTRIBUTED")
+         and not check_negative_env_flag("USE_CUDA")
+         and not check_negative_env_flag("USE_NCCL")
+         and not check_env_flag("USE_SYSTEM_NCCL")
+     ):
+         checkout_nccl()
+     build_test = not check_negative_env_flag("BUILD_TEST")
++
++    print("----------------------------------------")
++    for k, v in my_env.items():
++        print(f"{k}: {v}")
++    print("----------------------------------------")
++
+     cmake.generate(
+-        version, cmake_python_library, build_python, build_test, my_env, rerun_cmake
++        version, cmake_python_library, build_python, build_test, my_env, False
+     )
+     if cmake_only:
+         return
+--- tools/setup_helpers/cmake.py.orig	2026-03-27 08:20:19.708220220 -0400
++++ tools/setup_helpers/cmake.py	2026-04-03 16:28:31.319859776 -0400
+@@ -10,6 +10,7 @@
+ import shutil
+ import sys
+ import sysconfig
++from sys import platform
+ from pathlib import Path
+ from subprocess import CalledProcessError, check_call, check_output, DEVNULL
+ from typing import cast
+@@ -154,6 +155,7 @@
+         """Adds definitions to a cmake argument list."""
+         for key, value in sorted(kwargs.items()):
+             if value is not None:
++                print(f"-D{key}={value}")
+                 args.append(f"-D{key}={value}")
+ 
+     def get_cmake_cache_variables(self) -> dict[str, CMakeValue]:
+@@ -203,10 +205,14 @@
+             return
+ 
+         args = []
++        if platform == "darwin":
++            pytorch_openblas = os.getenv("PYTORCH_OPENBLAS", "")
++            args.append("-DPYTORCH_OPENBLAS=" + pytorch_openblas)
++
+         if USE_NINJA:
+             # Avoid conflicts in '-G' and the `CMAKE_GENERATOR`
+-            os.environ["CMAKE_GENERATOR"] = "Ninja"
+-            args.append("-GNinja")
++            os.environ["CMAKE_GENERATOR"] = "Unix Makefiles"
++            args.append("-G Unix Makefiles")
+         elif IS_WINDOWS:
+             generator = os.getenv("CMAKE_GENERATOR", "Visual Studio 16 2019")
+             supported = ["Visual Studio 16 2019", "Visual Studio 17 2022"]
+@@ -294,6 +300,183 @@
+                     "TORCH_XPU_ARCH_LIST",
+                     "TRACING_BASED",
+                     "PYTHON_LIB_REL_PATH",
++                    "CMAKE_BUILD_TYPE",
++                    "CMAKE_MAKE_PROGRAM",
++                    "CMAKE_C_COMPILER",
++                    "CMAKE_CXX_COMPILER",
++                    "CMAKE_CUDA_COMPILER",
++                    "CUDACXX",
++                    "CMAKE_C_FLAGS",
++                    "ONNX_CMAKE_C_FLAGS",
++                    "CMAKE_CXX_FLAGS",
++                    "ONNX_CMAKE_CXX_FLAGS",
++                    "CMAKE_C_FLAGS_RELEASE",
++                    "CMAKE_CXX_FLAGS_RELEASE",
++                    "CMAKE_C_STANDARD",
++                    "CMAKE_CXX_STANDARD",
++                    "CMAKE_C_EXTENSIONS",
++                    "CMAKE_CXX_EXTENSIONS",
++                    "CMAKE_LINKER_TYPE",
++                    "CMAKE_EXE_LINKER_FLAGS",
++                    "CMAKE_SHARED_LINKER_FLAGS",
++                    "CMAKE_MODULE_LINKER_FLAGS",
++                    "CMAKE_POSITION_INDEPENDENT_CODE",
++                    "CMAKE_VERBOSE_MAKEFILE",
++                    "CMAKE_SUPPRESS_REGENERATION",
++                    "USE_COLORIZE_OUTPUT",
++                    "BUILD_BINARY",
++                    "BUILD_CUSTOM_PROTOBUF",
++                    "BUILD_PYTHON",
++                    "BUILD_SHARED_LIBS",
++                    "BUILD_TEST",
++                    "BUILD_AOT_INDUCTOR_TEST",
++                    "BUILD_STATIC_RUNTIME_BENCHMARK",
++                    "USE_CUDA",
++                    "CUDA_MAJOR",
++                    "CUDA_MINOR",
++                    "CUDA_TOOLKIT_TARGET_INCLUDE",
++                    "CUDA_ARCH_LIST",
++                    "TORCH_CUDA_ARCH_LIST",
++                    "CUDA_nvrtc_LIBRARY",
++                    "CUDA_NVRTC_LIB",
++                    "CMAKE_CUDA_ARCHITECTURES",
++                    "BLAS",
++                    "BUILD_LAZY_CUDA_LINALG",
++                    "USE_ROCM",
++                    "USE_CUDNN",
++                    "CUSPARSELT_LIBRARY_PATH",
++                    "CUSPARSELT_INCLUDE_PATH",
++                    "USE_CUSPARSELT",
++                    "USE_CUDSS",
++                    "USE_CUFILE",
++                    "USE_CUPTI_SO",
++                    "USE_TENSORRT",
++                    "TENSORRT_LIBRARY",
++                    "TENSORRT_INCLUDE_DIR",
++                    "NCCL_ROOT_DIR",
++                    "USE_TCP_OPENSSL_LINK",
++                    "USE_TCP_OPENSSL_LINK_DEFAULT",
++                    "USE_TCP_OPENSSL_LOAD",
++                    "USE_TCP_OPENSSL_LOAD_DEFAULT",
++                    "GLOO_USE_CUDA_TOOLKIT",
++                    "GLOO_USE_TORCH_DTYPES",
++                    "BUILD_BENCHMARK",
++                    "GLOO_INSTALL",
++                    "CUTLASS_NVCC_EMBED_CUBIN",
++                    "CUTLASS_NVCC_EMBED_PTX",
++                    "CUTLASS_NVCC_VERBOSE",
++                    "CUTLASS_ENABLE_F16C",
++                    "CUTLASS_NVCC_ARCHS_ENABLED",
++                    "CUTLASS_LIBRARY_KERNELS",
++                    "CUTLASS_LIBRARY_INSTANTIATION_LEVEL",
++                    "CUTLASS_ENABLE_TENSOR_CORE_MMA_DEFAULT",
++                    "CUTLASS_ENABLE_TENSOR_CORE_MMA",
++                    "CUTLASS_ENABLE_CUBLAS",
++                    "CUTLASS_ENABLE_CUDNN",
++                    "CUTLASS_ENABLE_GDC_FOR_SM90",
++                    "CUTLASS_ENABLE_GDC_FOR_SM100",
++                    "CUTLASS_ENABLE_GDC_FOR_SM100_DEFAULT",
++                    "CUTLASS_ENABLE_SM90_EXTENDED_MMA_SHAPES",
++                    "SLEEF_SHOW_CONFIG",
++                    "SLEEF_ENABLE_LTO",
++                    "SLEEF_BUILD_SCALAR_LIB",
++                    "SLEEF_ENABLE_CUDA",
++                    "SLEEF_ENABLE_CXX",
++                    "BUILD_ONNX_PYTHON",
++                    "USE_LITE_PROTO",
++                    "USE_NCCL",
++                    "USE_SYSTEM_NCCL",
++                    "USE_XPU",
++                    "USE_NUMA",
++                    "USE_NVRTC",
++                    "USE_OPENCL",
++                    "USE_OPENMP",
++                    "USE_SYSTEM_EIGEN_INSTALL",
++                    "USE_ITT",
++                    "USE_DISTRIBUTED",
++                    "USE_UCC",
++                    "USE_GLOO",
++                    "USE_GLOO_WITH_OPENSSL",
++                    "USE_C10D_GLOO",
++                    "USE_C10D_NCCL",
++                    "USE_MPI",
++                    "USE_C10D_MPI",
++                    "USE_C10D_GLOO",
++                    "USE_C10D_NCCL",
++                    "USE_NUMPY",
++                    "USE_TENSORPIPE",
++                    "HAVE_SOVERSION",
++                    "USE_CCACHE",
++                    "BUILD_FUNCTORCH",
++                    "CUDA_TARGET_INCDIR",
++                    "CUDA_TARGET_LIBDIR",
++                    "CUDNN_LIB_DIR",
++                    "CUTLASS_ENABLE_CUBLAS",
++                    "CUTLASS_ENABLE_CUDNN",
++                    "CUTLASS_ENABLE_F16C",
++                    "CUTLASS_ENABLE_GDC_FOR_SM100"
++                    "CUTLASS_ENABLE_GDC_FOR_SM100_DEFAULT",
++                    "CUTLASS_ENABLE_GDC_FOR_SM90",
++                    "CUTLASS_ENABLE_SM90_EXTENDED_MMA_SHAPES",
++                    "CUTLASS_ENABLE_TENSOR_CORE_MMA",
++                    "CUTLASS_ENABLE_TENSOR_CORE_MMA_DEFAULT",
++                    "CUTLASS_LIBRARY_INSTANTIATION_LEVEL",
++                    "CUTLASS_LIBRARY_KERNELS",
++                    "CUTLASS_NVCC_ARCHS_ENABLED",
++                    "CUTLASS_NVCC_EMBED_CUBIN",
++                    "CUTLASS_NVCC_EMBED_PTX",
++                    "CUTLASS_NVCC_VERBOSE",
++                    "MKL_THREADING",
++                    "NCCL_ROOT_DIR",
++                    "SLEEF_BUILD_SCALAR_LIB",
++                    "SLEEF_ENABLE_CUDA",
++                    "SLEEF_ENABLE_CXX",
++                    "SLEEF_ENABLE_LTO",
++                    "Torch_DIR"
++                    "CUDA_CUDART_LIBRARY_PATH",
++                    "USE_SYSTEM_LIBS",
++                    "USE_SYSTEM_SLEEF",
++                    "USE_SYSTEM_EIGEN_INSTALL",
++                    "USE_SYSTEM_FP16",
++                    "USE_SYSTEM_PSIMD",
++                    "USE_SYSTEM_FXDIV",
++                    "USE_SYSTEM_PTHREADPOOL",
++                    "USE_SYSTEM_CPUINFO",
++                    "USE_SYSTEM_PYBIND11",
++                    "USE_SYSTEM_NVTX",
++                    "USE_GOLD_LINKER",
++                    "USE_MKLDNN",
++                    "Torch_DIR",
++                    "CUDA_TARGET_INCDIR",
++                    "CUDA_TARGET_LIBDIR",
++                    "CUDA_TOOLKIT_TARGET_INCLUDE",
++                    "MKLDNN_CPU_RUNTIME",
++                    "MKL_THREADING",
++                    "ATEN_AVX512_256",
++                    "PYTORCH_BUILD_VERSION",
++                    "PYTORCH_BUILD_NUMBER",
++                    "MKL_THREADING",
++                    "CUDAHOSTCXX",
++                    "CUDA_NVCC_EXECUTABLE",
++                    "CUDACXX",
++                    "CUDNN_LIB_DIR",
++                    "CUDNN_INCLUDE_DIR",
++                    "CUDNN_LIBRARY",
++                    "NCCL_ROOT",
++                    "NCCL_LIB_DIR",
++                    "NCCL_INCLUDE_DIR",
++                    "ATEN_THREADING",
++                    "USE_SYSTEM_LIBS",
++                    "USE_SYSTEM_ONNX",
++                    "ONNX_CMAKE_CONFIG",
++                    "USE_MIMALLOC",
++                    "USE_PRIORITIZED_TEXT_FOR_LD",
++                    "BUILD_LIBTORCH_WHL",
++                    "BUILD_PYTHON_ONLY",
++                    "TORCH_PACKAGE_NAME",
++                    "LIBTORCH_PACKAGE_NAME",
++                    "TORCH_PACKAGE_VERSION",
++                    "PRINT_CMAKE_DEBUG_INFO"
+                 )
+             }
+         )
+@@ -306,6 +489,7 @@
+             "CMAKE_CUDA_COMPILER": "CUDA_NVCC_EXECUTABLE",
+             "CUDACXX": "CUDA_NVCC_EXECUTABLE",
+         }
++
+         for var, val in my_env.items():
+             # We currently pass over all environment variables that start with "BUILD_", "USE_", and "CMAKE_". This is
+             # because we currently have no reliable way to get the list of all build options we have specified in
+--- torch/CMakeLists.txt.orig	2026-03-27 08:20:19.710346871 -0400
++++ torch/CMakeLists.txt	2026-03-29 13:02:51.173178845 -0400
+@@ -5,7 +5,11 @@
+   cmake_minimum_required(VERSION 3.27 FATAL_ERROR)
+   project(torch CXX C)
+   find_package(torch REQUIRED)
++  if (APPLE)
++    option(USE_CUDA "Use CUDA" OFF)
++  else()
+   option(USE_CUDA "Use CUDA" ON)
++  endif()
+   set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
+ endif()
+ 
+@@ -109,7 +113,8 @@
+ 
+ if(MSVC)
+     string(APPEND TORCH_PYTHON_LINK_FLAGS " /NODEFAULTLIB:LIBCMT.LIB")
+-    list(APPEND TORCH_PYTHON_LINK_LIBRARIES ${PYTHON_LIBRARIES} onnx_library)
++    list(APPEND TORCH_PYTHON_LINK_LIBRARIES ${PYTHON_LIBRARIES} onnx_proto)
++    list(APPEND TORCH_PYTHON_LINK_LIBRARIES ${PYTHON_LIBRARIES} onnx)
+     if(NOT CMAKE_BUILD_TYPE MATCHES "Release")
+       string(APPEND TORCH_PYTHON_LINK_FLAGS " /DEBUG:FULL")
+     endif()
+@@ -233,6 +238,15 @@
+     "${TORCH_SRC_DIR}/utils/data/datapipes/datapipe.pyi"
+ )
+ 
++if (NOT DEFINED Python3_EXECUTABLE)
++  find_package(Python3 COMPONENTS Interpreter)
++  if (NOT Python3_FOUND)
++    set(Python3_EXECUTABLE "python3")
++  endif()
++endif()
++
++message(STATUS "Python3_EXECUTABLE: ${Python3_EXECUTABLE}")
++
+ file(GLOB_RECURSE torchgen_python "${PROJECT_SOURCE_DIR}/torchgen/*.py")
+ file(GLOB_RECURSE autograd_python "${TOOLS_PATH}/autograd/*.py")
+ file(GLOB_RECURSE pyi_python "${TOOLS_PATH}/pyi/*.py")
+@@ -242,7 +256,7 @@
+     "${TORCH_SRC_DIR}/_C/_VariableFunctions.pyi"
+     "${TORCH_SRC_DIR}/nn/functional.pyi"
+     COMMAND
+-    "${Python_EXECUTABLE}" -mtools.pyi.gen_pyi
++    "${Python3_EXECUTABLE}" -mtools.pyi.gen_pyi
+       --native-functions-path "aten/src/ATen/native/native_functions.yaml"
+       --tags-path "aten/src/ATen/native/tags.yaml"
+       --deprecated-functions-path "tools/autograd/deprecated.yaml"
+@@ -267,7 +281,7 @@
+     "${TORCH_SRC_DIR}/utils/data/datapipes/datapipe.pyi"
+     COMMAND
+     ${CMAKE_COMMAND} -E env --modify PYTHONPATH=path_list_prepend:"${TORCH_ROOT}" --
+-    "${Python_EXECUTABLE}" ${TORCH_SRC_DIR}/utils/data/datapipes/gen_pyi.py
++    "${Python3_EXECUTABLE}" ${TORCH_SRC_DIR}/utils/data/datapipes/gen_pyi.py
+     DEPENDS
+     "${TORCH_SRC_DIR}/utils/data/datapipes/datapipe.pyi.in"
+     ${datapipe_files}
+@@ -330,7 +344,11 @@
+   target_link_libraries(torch_python PRIVATE caffe2::mkl)
+ endif()
+ 
+-add_dependencies(torch_python onnx_proto)
++if (USE_ONNX)
++  target_link_libraries(torch_python PUBLIC onnx_proto)
++  target_link_libraries(torch_python PUBLIC onnx)
++endif()
++
+ # Avoid numpy for the DEPLOY build
+ if(USE_NUMPY)
+   target_link_libraries(torch_python PRIVATE Python::NumPy)
+@@ -480,7 +498,7 @@
+ 
+ add_custom_target(
+   gen_torch_version ALL
+-  "${Python_EXECUTABLE}" "${TOOLS_PATH}/generate_torch_version.py"
++  "${Python3_EXECUTABLE}" "${TOOLS_PATH}/generate_torch_version.py"
+     --is-debug=${TORCH_VERSION_DEBUG}
+     --cuda-version=${CUDA_VERSION}
+     --hip-version=${HIP_VERSION_CLEAN}
+--- torch/csrc/distributed/c10d/cuda/AsyncMM.cu.orig	2026-03-27 08:20:19.775710931 -0400
++++ torch/csrc/distributed/c10d/cuda/AsyncMM.cu	2026-03-29 10:00:03.515047614 -0400
+@@ -46,8 +46,7 @@
+ using namespace cute;
+ 
+ template <typename LayoutB, typename TileShape_MNK, typename ClusterShape_MNK>
+-at::Tensor async_input_mm_impl(
+-    at::Tensor a,
++at::Tensor async_input_mm_impl(at::Tensor a,
+     at::Tensor b,
+     at::Tensor a_chunk_signals,
+     int64_t a_chunk_pivot,
+--- torch/csrc/distributed/c10d/GlooDeviceFactory.cpp.orig	2026-03-27 08:20:19.773097463 -0400
++++ torch/csrc/distributed/c10d/GlooDeviceFactory.cpp	2026-03-29 16:53:01.211488036 -0400
+@@ -1,4 +1,5 @@
+ #include <torch/csrc/distributed/c10d/GlooDeviceFactory.hpp>
++#include <torch/csrc/distributed/c10d/Utils.hpp>
+ 
+ #ifdef USE_C10D_GLOO
+ 
+@@ -155,17 +156,17 @@
+   TORCH_CHECK(!lazyInit, "transport does not support lazy init");
+ 
+   ::gloo::transport::ibverbs::attr attr;
+-  attr.name = getCvarString(
++  attr.name = c10d::getCvarString(
+       {
+           "TORCH_GLOO_IBV_NAME",
+       },
+       "");
+-  attr.port = getCvarInt(
++  attr.port = c10d::getCvarInt(
+       {
+           "TORCH_GLOO_IBV_PORT",
+       },
+       1);
+-  attr.index = getCvarInt(
++  attr.index = c10d::getCvarInt(
+       {
+           "TORCH_GLOO_IBV_INDEX",
+       },
+--- torch/csrc/distributed/c10d/ProcessGroupGloo.cpp.orig	2026-03-27 08:20:19.773097463 -0400
++++ torch/csrc/distributed/c10d/ProcessGroupGloo.cpp	2026-03-29 10:00:03.515272501 -0400
+@@ -23,6 +23,7 @@
+ #endif
+ 
+ #include <utility>
++#include <memory>
+ 
+ #include <ATen/ThreadLocalState.h>
+ 
+--- torch/csrc/distributed/c10d/ProcessGroupGloo.hpp.orig	2026-03-27 08:20:19.773097463 -0400
++++ torch/csrc/distributed/c10d/ProcessGroupGloo.hpp	2026-03-29 10:00:03.515565846 -0400
+@@ -8,6 +8,7 @@
+ #include <thread>
+ #include <utility>
+ #include <vector>
++#include <memory>
+ 
+ #include <gloo/algorithm.h>
+ #include <gloo/common/error.h>
+--- torchgen/api/lazy.py.orig	2026-03-27 08:20:19.859965530 -0400
++++ torchgen/api/lazy.py	2026-03-29 10:00:03.515744600 -0400
+@@ -440,7 +440,7 @@
+             return [
+                 a
+                 for a in args
+-                if not a.is_lazy_value and (generator or not a.is_generator)
++                if not a.is_lazy_value and (generator or a.is_generator)
+             ]
+ 
+         return []
+--- torchgen/dest/lazy_ir.py.orig	2026-03-27 08:20:19.860569875 -0400
++++ torchgen/dest/lazy_ir.py	2026-03-29 11:07:36.014955261 -0400
+@@ -480,10 +480,15 @@
+     def get_device(self, func: NativeFunction, schema: LazyIrSchema) -> str:
+         value_args = schema.filtered_args(values=True, scalars=False)
+         scalar_args = schema.filtered_args(values=False, scalars=True)
+-        value_types_names = [f"{a.name}" for a in value_args if not a.is_wrapped_scalar]
++        value_types_names = [f"{a.name}" for a in value_args if not a.is_wrapped_scalar and len(a.name) > 0]
+         optional_device = OptionalCType(BaseCType(deviceT))
++        function_names = ['assert_msg', 'min', 'max']
++        name_is_optional = False
++        for a in scalar_args:
++            if (a.name in function_names):
++                name_is_optional = True
+         optional_devices = [
+-            a.name for a in scalar_args if a.lazy_type == optional_device
++            a.name for a in scalar_args if (a.lazy_type == optional_device or name_is_optional)
+         ]
+         if len(value_types_names) == 0 and len(optional_devices) == 0:
+             raise AssertionError("Expected at least one Value or Device type")
+@@ -597,6 +602,30 @@
+         returns_length = len(schema.returns)
+         value_args = schema.filtered_args(values=True, scalars=False)
+         value_types_names = [f"{a.name}" for a in value_args if not a.is_wrapped_scalar]
++        functions_with_return = ['arange', 'empty', 'empty_strided',
++				                         'empty.memory_format', 'eye',
++				                         'full', 'hann_window', 'linspace', 'ones'
++																 'rand', 'randint', 'randn', 'scalar_tensor',
++																 'tril_indices', 'triu_indices', 'zeros']
++
++        functions_no_return = ['_assert_scalar', '_assert_tensor_metadata',
++				                       'sym_constrain_range', 'sym_constrain_range_for_size']
++
++        function_name = func.func.name
++        function_has_return = True
++
++        if function_name in functions_no_return:
++            function_has_return = False
++
++        if function_name in functions_with_return:
++            function_has_return = True
++
++        if function_has_return and (len(value_types_names) == 0 and returns_length == 0) or (len(value_types_names) > 0 and returns_length == 0):
++            function_has_return = False
++
++        if not function_has_return:
++            return ""
++
+         first_tensor_name = value_types_names[0] if len(value_types_names) > 0 else None
+         bridge_str = f"""auto result = {self.create_aten_from_ltc_tensor}(
+                 {self.create_lazy_tensor(first_tensor_name)}(std::move(node), *common_device));"""
+--- torchgen/dest/register_dispatch_key.py.orig	2026-03-27 08:20:19.860569875 -0400
++++ torchgen/dest/register_dispatch_key.py	2026-03-29 11:11:23.322051795 -0400
+@@ -331,11 +331,21 @@
+ 
+         func_res = f"{name}_tmp"
+         return_names = cpp.return_names(f)
+-        if len(return_names) > 1:
++        function_tuple_names = ['wrapper_Lazy_out_rrelu_with_noise_out',
++                                'wrapper_Lazy__rrelu_with_noise_']
++        function_tuple = False
++
++        if name in function_tuple_names:
++             function_tuple = True
++
++        if len(return_names) > 1 or function_tuple:
+             updates = "\n  ".join(
+                 f"{copy_op}(std::get<{i}>({func_res}), {ret_name});"
+                 for i, ret_name in enumerate(return_names)
+             )
++            if function_tuple:
++                returns = return_names[0]
++            else:
+             returns = f"{sig.returns_type().cpp_type()}({', '.join(return_names)})"
+         elif len(return_names) == 1:
+             ret_name = return_names[0]
+--- torchgen/native_function_generation.py.orig	2026-03-27 08:20:19.860569875 -0400
++++ torchgen/native_function_generation.py	2026-03-29 10:00:03.516248136 -0400
+@@ -524,7 +524,6 @@
+     else:
+         return f"return {dispatcher.returns_type(rets).cpp_type()}({', '.join(names)});"
+ 
+-
+ # Given a function, and the name of a variable corresponding to the output of that function,
+ # gather up all of the individual returns that are not aliased
+ def gather_nonaliased_inner_rets(func: FunctionSchema, out_var: str) -> list[str]:
+--- torch/__init__.py.orig	2026-03-28 05:33:31.488351122 -0400
++++ torch/__init__.py	2026-03-29 10:00:03.516520156 -0400
+@@ -420,6 +420,7 @@
+     # mysterious segfaults.
+     #
+     old_flags = sys.getdlopenflags()
++    # Do NOT set os.RTLD_NOW here. It will fail dlopen().
+     sys.setdlopenflags(os.RTLD_GLOBAL | os.RTLD_LAZY)
+ 
+     from torch._C import *  # noqa: F403
+--- torch/share/cmake/Caffe2/Modules_CUDA_fix/upstream/FindCUDA/select_compute_arch.cmake.orig	2026-03-28 05:33:31.000000000 -0400
++++ torch/share/cmake/Caffe2/Modules_CUDA_fix/upstream/FindCUDA/select_compute_arch.cmake	2026-03-29 10:00:03.000000000 -0400
+@@ -19,8 +19,10 @@
+ 
+ if(CMAKE_CUDA_COMPILER_LOADED) # CUDA as a language
+   if(CMAKE_CUDA_COMPILER_ID STREQUAL "NVIDIA"
+-      AND CMAKE_CUDA_COMPILER_VERSION MATCHES "^([0-9]+\\.[0-9]+)")
++      AND CMAKE_CUDA_COMPILER_VERSION MATCHES "^([0-9]+\\.[0-9]+)"
++      OR CMAKE_CUDA_COMPILER_VERSION MATCHES "^([0-9]+\\.[0-9]+\\.[0-9]+)")
+     set(CUDA_VERSION "${CMAKE_MATCH_1}")
++    message(STATUS "CUDA_VERSION set to ${CUDA_VERSION}")
+   endif()
+ endif()
+ 
+@@ -35,6 +37,8 @@
+ # This list is used to filter CUDA archs when autodetecting
+ set(CUDA_ALL_GPU_ARCHITECTURES "3.5" "5.0")
+ 
++message(STATUS "Detected CUDA_VERSION: ${CUDA_VERSION}")
++
+ if(CUDA_VERSION VERSION_GREATER "10.5")
+   list(APPEND CUDA_KNOWN_GPU_ARCHITECTURES "Ampere")
+   list(APPEND CUDA_COMMON_GPU_ARCHITECTURES "8.0")
+@@ -141,7 +145,14 @@
+       string(REPLACE "2.1" "2.1(2.0)" compute_capabilities "${compute_capabilities}")
+       set(CUDA_GPU_DETECT_OUTPUT ${compute_capabilities}
+         CACHE INTERNAL "Returned GPU architectures from detect_gpus tool" FORCE)
++      message(STATUS "Detected compute capabilities: ${CUDA_GPU_DETECT_OUTPUT}")
++    endif()
+     endif()
++
++  message(STATUS "Detected compute capabilities: ${CUDA_GPU_DETECT_OUTPUT}")
++
++  if (NOT CUDA_GPU_DETECT_OUTPUT)
++    set(CUDA_GPU_DETECT_OUTPUT "7.5;8.0;8.6;8.6+PTX;8.9;8.9+PTX;9.0;9.0a;10.0;10.0a;10.1;10.1a;10.5;12.0;12.0a")
+   endif()
+ 
+   if(NOT CUDA_GPU_DETECT_OUTPUT)
+--- torch/_utils_internal.py.orig	2026-03-28 05:33:31.510350532 -0400
++++ torch/_utils_internal.py	2026-03-29 10:00:03.516824775 -0400
+@@ -260,12 +260,15 @@
+ 
+ TEST_MASTER_ADDR = "127.0.0.1"
+ TEST_MASTER_PORT = 29500
++
+ # USE_GLOBAL_DEPS controls whether __init__.py tries to load
+ # libtorch_global_deps, see Note [Global dependencies]
+ USE_GLOBAL_DEPS = True
++
+ # USE_RTLD_GLOBAL_WITH_LIBTORCH controls whether __init__.py tries to load
+ # _C.so with RTLD_GLOBAL during the call to dlopen.
+-USE_RTLD_GLOBAL_WITH_LIBTORCH = False
++USE_RTLD_GLOBAL_WITH_LIBTORCH = True
++
+ # If an op was defined in C++ and extended from Python using the
+ # torch.library.register_fake, returns if we require that there be a
+ # m.set_python_module("mylib.ops") call from C++ that associates
+--- version.txt.orig	2026-03-28 05:33:31.536349833 -0400
++++ version.txt	2026-04-03 09:01:00.738879444 -0400
+@@ -1 +1 @@
+-2.11.0a0
++2.11.0

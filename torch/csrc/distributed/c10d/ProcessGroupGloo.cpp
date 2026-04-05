@@ -23,6 +23,7 @@
 #endif
 
 #include <utility>
+#include <memory>
 
 #include <ATen/ThreadLocalState.h>
 

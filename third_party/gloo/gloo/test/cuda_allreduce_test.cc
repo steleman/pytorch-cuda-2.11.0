@@ -57,6 +57,10 @@ class CudaAllreduceTestHP : public CudaBaseTest,
   }
 };
 
+template class gloo::AllReduceRingChunked<float>;
+template class gloo::AllReduceRingChunked<c10::float16>;
+template class gloo::AllReduceRingChunked<c10::Half>;
+
 static std::function<Func> allreduceRing =
     [](std::shared_ptr<::gloo::Context>& context,
        std::vector<float*> ptrs,
@@ -92,7 +96,7 @@ static std::function<Func16> allreduceRingChunkedHP =
        int count,
        std::vector<cudaStream_t> streams) {
       return std::unique_ptr<::gloo::Algorithm>(
-          new ::gloo::CudaAllreduceRingChunked<float16>(
+          new ::gloo::CudaAllreduceRingChunked<c10::float16>(
               context, ptrs, count, streams));
     };
 

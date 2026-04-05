@@ -14,8 +14,30 @@ set(CMAKEMODULES ${CMAKE_CURRENT_LIST_DIR}/../cmake/modules)
 set(FBGEMM_GPU ${CMAKE_CURRENT_SOURCE_DIR})
 set(FBGEMM ${CMAKE_CURRENT_SOURCE_DIR}/..)
 set(THIRDPARTY ${FBGEMM}/external)
+set(TORCH_INCLUDE_DIR ${CMAKE_SOURCE_DIR}/torch/include)
+set(TORCH_API_INCLUDE_DIR ${CMAKE_SOURCE_DIR}/torch/include/torch/csrc/api/include)
+set(ATEN_SRC_DIR ${CMAKE_SOURCE_DIR}/aten/src)
+set(C10_INCLUDE_DIR ${CMAKE_BINARY_DIR})
 
 include(${CMAKEMODULES}/Utilities.cmake)
+
+message(STATUS "CMAKE_CUDA_COMPILER: ${CMAKE_CUDA_COMPILER}")
+
+if (((EXISTS "/opt/rocm") OR (EXISTS $ENV{ROCM_PATH}))
+    AND (${CMAKE_CUDA_COMPILER} STREQUAL ""))
+  message(STATUS "AMD GPU detected; setting to ROCm build")
+  set(USE_ROCM ON CACHE BOOL "USE_ROCM" FORCE)
+else()
+  set(USE_ROCM OFF CACHE BOOL "USE_ROCM" FORCE)
+endif()
+
+if (NOT USE_ROCM)
+  if (NOT (EXISTS "${CMAKE_CUDA_COMPILER}"))
+    message(FATAL_ERROR "Not using ROCm and CMAKE_CUDA_COMPILER is invalid.")
+  endif()
+
+  set(USE_CUDA ON CACHE BOOL "USE_CUDA" FORCE)
+endif()
 
 set(CMAKE_VERBOSE_MAKEFILE ON)
 
@@ -53,17 +75,15 @@ if (DEFINED FBGEMM_BUILD_VARIANT)
       "Invalid FBGEMM_BUILD_VARIANT value: ${FBGEMM_BUILD_VARIANT}.
       Allowed values: ${BUILD_VARIANT_VALUES}")
   endif()
+endif()
 
-elseif(((EXISTS "/opt/rocm/") OR (EXISTS $ENV{ROCM_PATH})) AND
-  (NOT EXISTS "/bin/nvcc"))
-  message(
-    "AMD GPU has been detected; will default to ROCm build"
-  )
+if (EXISTS "/opt/rocm/" AND ${CMAKE_CUDA_COMPILER} STREQUAL "")
+  message(STATUS "AMD GPU detected; setting to ROCm build")
+  set(USE_CUDA OFF CACHE BOOL "USE_CUDA" FORCE)
   set(FBGEMM_BUILD_VARIANT "${BUILD_VARIANT_ROCM}")
-
 else()
+  set(USE_ROCM OFF CACHE BOOL "USE_ROCM" FORCE)
   set(FBGEMM_BUILD_VARIANT "${BUILD_VARIANT_CUDA}")
-
 endif()
 
 ################################################################################
@@ -78,8 +98,7 @@ if(SKBUILD)
   BLOCK_PRINT("The project is built using scikit-build")
 endif()
 
-BLOCK_PRINT(
-  "Build Settings"
+BLOCK_PRINT("Build Settings"
   ""
   "FBGEMM_BUILD_TARGET    : ${FBGEMM_BUILD_TARGET}"
   "FBGEMM_BUILD_VARIANT   : ${FBGEMM_BUILD_VARIANT}"
@@ -101,8 +120,7 @@ if(FBGEMM_BUILD_VARIANT STREQUAL BUILD_VARIANT_CUDA)
 endif()
 
 # Declare CMake project
-project(
-  fbgemm_gpu
+project(fbgemm_gpu
   VERSION 1.4.0
   LANGUAGES ${project_languages})
 
@@ -111,6 +129,13 @@ include(${CMAKEMODULES}/FindAVX.cmake)
 
 # PyTorch Dependencies Setup
 include(${CMAKEMODULES}/PyTorchSetup.cmake)
+
+add_compile_options("-I${CMAKE_SOURCE_DIR}")
+add_compile_options("-I${TORCH_API_INCLUDE_DIR}")
+add_compile_options("-I${TORCH_INCLUDE_DIR}")
+add_compile_options("-I${ATEN_SRC_DIR}")
+add_compile_options("-I${CMAKE_BINARY_DIR}")
+add_compile_options("-I${CMAKE_SOURCE_DIR}")
 
 # CUDA Setup
 include(${CMAKEMODULES}/CudaSetup.cmake)
@@ -121,6 +146,23 @@ include(${CMAKEMODULES}/RocmSetup.cmake)
 # Load gpu_cpp_library()
 include(${CMAKEMODULES}/GpuCppLibrary.cmake)
 
+if (LINUX AND USE_CUDA)
+  add_compile_options(-I${CUDA_TOOLKIT_TARGET_INCLUDE})
+  add_compile_options(-I${TORCH_API_INCLUDE_DIR})
+  add_compile_options(-I${TORCH_INCLUDE_DIR})
+  add_compile_options(-I${CMAKE_BINARY_DIR})
+  add_compile_options(-I${CMAKE_SOURCE_DIR})
+  add_compile_options(-I${ATEN_SRC_DIR})
+endif()
+
+if (NOT DEFINED Python3_EXECUTABLE)
+  find_package(Python3 COMPONENTS Interpreter)
+  if (NOT Python3_FOUND)
+    set(Python3_EXECUTABLE "python3")
+  endif()
+endif()
+
+message(STATUS "Python3_EXECUTABLE: ${Python3_EXECUTABLE}")
 
 ################################################################################
 # Source Includes
@@ -158,7 +200,6 @@ include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/Asmjit.cmake)
 # Target: `fbgemm`
 include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/Fbgemm.cmake)
 
-
 ################################################################################
 # TBE Code Generation
 ################################################################################
@@ -172,11 +213,11 @@ macro(RUN_GEN_SCRIPT SCRIPT)
 
   BLOCK_PRINT(
     "Running code generation script ..."
-    "${PYTHON_EXECUTABLE} ${SCRIPT} --opensource ${rocm_flag}"
+    "${Python3_EXECUTABLE} ${SCRIPT} --opensource ${rocm_flag}"
   )
 
   execute_process(
-    COMMAND "${PYTHON_EXECUTABLE}" ${SCRIPT} "--opensource" ${rocm_flag})
+    COMMAND "${Python3_EXECUTABLE}" ${SCRIPT} "--opensource" ${rocm_flag})
 endmacro()
 
 foreach(script
@@ -233,7 +274,7 @@ function(get_tbe_sources_list variable_name)
   # and print the desired variable to stdout
   execute_process(
     COMMAND
-      "${PYTHON_EXECUTABLE}"
+      "${Python3_EXECUTABLE}"
       -c
       "exec(open('${genfiles_script}').read()); print(';'.join(${variable_name}))"
     WORKING_DIRECTORY
@@ -248,7 +289,7 @@ function(get_tbe_sources_list variable_name)
   # Exit if executing the script fails
   if(NOT "${resvar}" EQUAL "0")
     message(ERROR
-      "Failed to execute Python (${PYTHON_EXECUTABLE})\n"
+      "Failed to execute Python (${Python3_EXECUTABLE})\n"
       "Result: ${resvar}\n"
       "Error: ${errvar}\n")
   endif()
@@ -297,3 +338,4 @@ elseif(FBGEMM_BUILD_TARGET STREQUAL BUILD_TARGET_DEFAULT)
   # Build FBGEMM_GPU
   include(FbgemmGpu.cmake)
 endif()
+

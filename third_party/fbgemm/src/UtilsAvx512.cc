@@ -921,13 +921,17 @@ static inline void transpose_contiguous_16x2_block(
     int mrem = 16) {
   __m512i r[2], d[2];
   // Zero out r[] to avoid `may be used uninitialized` compilation error
+  d[0] = _mm512_setzero_si512();
+  d[1] = _mm512_setzero_si512();
   r[0] = _mm512_setzero_si512();
   r[1] = _mm512_setzero_si512();
+
   int i = 0;
   for (; (i + 1) * 16 <= mrem * 2; i++) {
     // normal load
     r[i] = _mm512_loadu_si512(reinterpret_cast<const __m512i*>(src + i * 16));
   }
+
   if (i * 16 < mrem * 2) {
     __mmask16 mask_mrem_v = (1ULL << (mrem * 2 - i * 16)) - 1;
     r[i] = _mm512_maskz_loadu_epi32(mask_mrem_v, src + i * 16);
